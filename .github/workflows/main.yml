@@ -1,0 +1,691 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.0
+      - name: src
+        run: |
+          set -e
+          cat > build.gradle <<'EOF_X'
+          plugins {
+              id 'fabric-loom' version "${project.loom_version}"
+              id 'maven-publish'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base { archivesName = project.archives_base_name }
+
+          repositories { }
+
+          loom {
+              splitEnvironmentSourceSets()
+              mods {
+                  "hexlite" {
+                      sourceSet sourceSets.main
+                      sourceSet sourceSets.client
+                  }
+              }
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": inputs.properties.version }
+          }
+
+          tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF_X
+          cat > gradle.properties <<'EOF_X'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+
+          minecraft_version=1.21.11
+          yarn_mappings=1.21.11+build.31
+          loader_version=0.18.2
+          loom_version=1.14-SNAPSHOT
+          fabric_version=0.140.0+1.21.11
+
+          mod_version=1.0.0
+          maven_group=dev.hexlite
+          archives_base_name=hexlite
+          EOF_X
+          cat > settings.gradle <<'EOF_X'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF_X
+          mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/CastScreen.java <<'EOF_X'
+          package dev.hexlite;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.text.Text;
+          import org.lwjgl.glfw.GLFW;
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+          public class CastScreen extends Screen {
+          private static final int R = 4;
+          private static final double SIZE = 24;
+          private static final int[][] DIRS = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}};
+          private static final String[] TURN = {"w", "e", "d", "s", "a", "q"};
+          private final List<int[]> path = new ArrayList<>();
+          private final Set<Long> usedEdges = new HashSet<>();
+          private boolean drawing = false;
+          private double lastMx, lastMy;
+          private boolean haveLast = false;
+          public CastScreen() {
+          super(Text.literal("Staff"));
+          }
+          @Override
+          public boolean shouldPause() {
+          return false;
+          }
+          @Override
+          public void removed() {
+          if (ClientPlayNetworking.canSend(CastPayload.ID)) {
+          ClientPlayNetworking.send(new CastPayload(true, ""));
+          }
+          }
+          private double px(int q, int r) { return width / 2.0 + SIZE * (q + r / 2.0); }
+          private double py(int q, int r) { return height / 2.0 + SIZE * (Math.sqrt(3) / 2.0 * r); }
+          private static boolean inGrid(int q, int r) {
+          return Math.abs(q) <= R && Math.abs(r) <= R && Math.abs(q + r) <= R;
+          }
+          private static int dirIndex(int[] a, int[] b) {
+          for (int i = 0; i < 6; i++) {
+          if (a[0] + DIRS[i][0] == b[0] && a[1] + DIRS[i][1] == b[1]) return i;
+          }
+          return -1;
+          }
+          private static long edgeKey(int[] a, int[] b) {
+          long k1 = ((long) (a[0] + 16) << 8) | (a[1] + 16);
+          long k2 = ((long) (b[0] + 16) << 8) | (b[1] + 16);
+          long lo = Math.min(k1, k2), hi = Math.max(k1, k2);
+          return (lo << 16) | hi;
+          }
+          private int[] nearestPoint(double mx, double my) {
+          int[] best = null;
+          double bestD = SIZE * 0.38;
+          for (int q = -R; q <= R; q++) {
+          for (int r = -R; r <= R; r++) {
+          if (!inGrid(q, r)) continue;
+          double d = Math.hypot(mx - px(q, r), my - py(q, r));
+          if (d < bestD) {
+          bestD = d;
+          best = new int[]{q, r};
+          }
+          }
+          }
+          return best;
+          }
+          private void feed(double mx, double my) {
+          int[] p = nearestPoint(mx, my);
+          if (p == null) return;
+          if (path.isEmpty()) {
+          path.add(p);
+          return;
+          }
+          int[] last = path.get(path.size() - 1);
+          if (last[0] == p[0] && last[1] == p[1]) return;
+          if (dirIndex(last, p) < 0) return;
+          long key = edgeKey(last, p);
+          if (usedEdges.contains(key)) return;
+          usedEdges.add(key);
+          path.add(p);
+          }
+          private String signature() {
+          StringBuilder sb = new StringBuilder();
+          int prev = -1;
+          for (int i = 1; i < path.size(); i++) {
+          int d = dirIndex(path.get(i - 1), path.get(i));
+          if (prev >= 0) sb.append(TURN[((d - prev) % 6 + 6) % 6]);
+          prev = d;
+          }
+          return sb.toString();
+          }
+          private void line(DrawContext ctx, double x1, double y1, double x2, double y2, int color) {
+          double len = Math.hypot(x2 - x1, y2 - y1);
+          int steps = Math.max(1, (int) (len / 1.5));
+          for (int i = 0; i <= steps; i++) {
+          double t = (double) i / steps;
+          int x = (int) Math.round(x1 + (x2 - x1) * t);
+          int y = (int) Math.round(y1 + (y2 - y1) * t);
+          ctx.fill(x - 1, y - 1, x + 1, y + 1, color);
+          }
+          }
+          @Override
+          public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+          super.render(ctx, mouseX, mouseY, delta);
+          long handle = MinecraftClient.getInstance().getWindow().getHandle();
+          boolean down = GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
+          if (!haveLast) {
+          lastMx = mouseX;
+          lastMy = mouseY;
+          haveLast = true;
+          }
+          if (down) {
+          if (!drawing) {
+          drawing = true;
+          path.clear();
+          usedEdges.clear();
+          }
+          double dist = Math.hypot(mouseX - lastMx, mouseY - lastMy);
+          int steps = Math.max(1, (int) (dist / 3));
+          for (int i = 1; i <= steps; i++) {
+          double t = (double) i / steps;
+          feed(lastMx + (mouseX - lastMx) * t, lastMy + (mouseY - lastMy) * t);
+          }
+          } else if (drawing) {
+          drawing = false;
+          if (path.size() >= 2 && ClientPlayNetworking.canSend(CastPayload.ID)) {
+          ClientPlayNetworking.send(new CastPayload(false, signature()));
+          }
+          path.clear();
+          usedEdges.clear();
+          }
+          lastMx = mouseX;
+          lastMy = mouseY;
+          for (int q = -R; q <= R; q++) {
+          for (int r = -R; r <= R; r++) {
+          if (!inGrid(q, r)) continue;
+          int x = (int) Math.round(px(q, r)), y = (int) Math.round(py(q, r));
+          ctx.fill(x - 2, y - 2, x + 2, y + 2, 0xFF8A8AA8);
+          }
+          }
+          for (int i = 1; i < path.size(); i++) {
+          int[] a = path.get(i - 1), b = path.get(i);
+          line(ctx, px(a[0], a[1]), py(a[0], a[1]), px(b[0], b[1]), py(b[0], b[1]), 0xFFC77DFF);
+          }
+          if (drawing && !path.isEmpty()) {
+          int[] l = path.get(path.size() - 1);
+          line(ctx, px(l[0], l[1]), py(l[0], l[1]), mouseX, mouseY, 0x88C77DFF);
+          }
+          String sig = signature();
+          String match = path.size() >= 2 ? Patterns.name(sig) : null;
+          ctx.drawTextWithShadow(textRenderer, "Hold left mouse, drag through points, release to cast. Esc to close.", 8, 8, 0xFFFFFFFF);
+          if (path.size() >= 2) {
+          ctx.drawTextWithShadow(textRenderer, "Pattern: " + (sig.isEmpty() ? "(single stroke)" : sig)
+          + (match != null ? "  =  " + match : "  =  ???"), 8, 20, 0xFFFFD27F);
+          }
+          ctx.drawTextWithShadow(textRenderer, "w straight  e 60 right  d 120 right  q 60 left  a 120 left", 8, height - 14, 0xFFAAAAAA);
+          int y = 40;
+          for (Patterns.Entry e : Patterns.BY_SIG.values()) {
+          String s = e.sig().isEmpty() ? "-" : e.sig();
+          ctx.drawTextWithShadow(textRenderer, s + "  " + e.name() + ": " + e.desc(), 8, y, 0xFFB8B8D8);
+          y += 10;
+          }
+          }
+          }
+          EOF_X
+          mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/HexLiteClient.java <<'EOF_X'
+          package dev.hexlite;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.minecraft.client.MinecraftClient;
+          public class HexLiteClient implements ClientModInitializer {
+          @Override
+          public void onInitializeClient() {
+          StaffItem.clientOpenScreen = () -> MinecraftClient.getInstance().setScreen(new CastScreen());
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/Cast.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.entity.player.PlayerInventory;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.item.Items;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Formatting;
+          import java.util.ArrayDeque;
+          import java.util.Deque;
+          import java.util.HashMap;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.UUID;
+          public final class Cast {
+          public static final double AMBIT = 32.0;
+          public static final double MEDIA_PER_SHARD = 10.0;
+          private static final int MAX_STACK = 64;
+          private static final Map<UUID, Deque<Object>> STACKS = new HashMap<>();
+          private static final Map<UUID, Double> MEDIA = new HashMap<>();
+          public record Vec(double x, double y, double z) {
+          public Vec add(Vec o) { return new Vec(x + o.x, y + o.y, z + o.z); }
+          public Vec sub(Vec o) { return new Vec(x - o.x, y - o.y, z - o.z); }
+          public Vec mul(double k) { return new Vec(x * k, y * k, z * k); }
+          public double len() { return Math.sqrt(x * x + y * y + z * z); }
+          }
+          public record Ent(UUID id) {}
+          public static final class Mishap extends Exception {
+          public Mishap(String msg) { super(msg, null, false, false); }
+          }
+          public static final class Ctx {
+          public final MinecraftServer server;
+          public final ServerPlayerEntity player;
+          public final Deque<Object> stack;
+          Ctx(MinecraftServer server, ServerPlayerEntity player, Deque<Object> stack) {
+          this.server = server;
+          this.player = player;
+          this.stack = stack;
+          }
+          public Object pop() throws Mishap {
+          if (stack.isEmpty()) throw new Mishap("Not enough iotas on the stack");
+          return stack.pop();
+          }
+          public void push(Object o) throws Mishap {
+          if (stack.size() >= MAX_STACK) throw new Mishap("Stack overflow");
+          stack.push(o);
+          }
+          public double popNum() throws Mishap {
+          Object o = pop();
+          if (o instanceof Double d) return d;
+          throw new Mishap("Expected a number, got " + describe(o));
+          }
+          public Vec popVec() throws Mishap {
+          Object o = pop();
+          if (o instanceof Vec v) return v;
+          throw new Mishap("Expected a vector, got " + describe(o));
+          }
+          public UUID popEnt() throws Mishap {
+          Object o = pop();
+          if (o instanceof Ent e) return e.id();
+          throw new Mishap("Expected an entity, got " + describe(o));
+          }
+          public Entity find(UUID id) throws Mishap {
+          for (ServerWorld w : server.getWorlds()) {
+          Entity e = w.getEntity(id);
+          if (e != null) return e;
+          }
+          throw new Mishap("Entity not found");
+          }
+          public void checkRange(Vec v) throws Mishap {
+          Vec me = new Vec(player.getX(), player.getY(), player.getZ());
+          if (v.sub(me).len() > AMBIT) throw new Mishap("Target is out of range (" + (int) AMBIT + " blocks)");
+          }
+          public void spend(double cost) throws Mishap {
+          double media = MEDIA.getOrDefault(player.getUuid(), 0.0);
+          while (media < cost) {
+          if (!consumeShard(player)) {
+          MEDIA.put(player.getUuid(), media);
+          throw new Mishap("Not enough media (need " + fmt(cost) + ", have " + fmt(media) + ")");
+          }
+          media += MEDIA_PER_SHARD;
+          }
+          MEDIA.put(player.getUuid(), media - cost);
+          }
+          public void at(String command) {
+          run(server, "execute as " + player.getUuid() + " at @s run " + command);
+          }
+          public void raw(String command) {
+          run(server, command);
+          }
+          }
+          private Cast() {}
+          public static void forget(UUID id) {
+          STACKS.remove(id);
+          MEDIA.remove(id);
+          }
+          public static void handle(MinecraftServer server, ServerPlayerEntity player, CastPayload payload) {
+          UUID id = player.getUuid();
+          if (payload.reset()) {
+          STACKS.remove(id);
+          return;
+          }
+          String sig = payload.sig();
+          if (sig.length() > 16 || !sig.matches("[weadq]*")) return;
+          if (!player.getMainHandStack().isOf(HexLite.STAFF) && !player.getOffHandStack().isOf(HexLite.STAFF)) return;
+          Patterns.Entry entry = Patterns.BY_SIG.get(sig);
+          Deque<Object> stack = STACKS.computeIfAbsent(id, k -> new ArrayDeque<>());
+          if (entry == null) {
+          stack.clear();
+          player.sendMessage(Text.literal("Unknown pattern - the hex fizzles").formatted(Formatting.RED), true);
+          return;
+          }
+          try {
+          entry.action().run(new Ctx(server, player, stack));
+          player.sendMessage(Text.literal(entry.name() + "  " + stackString(stack) + "  media "
+          + fmt(MEDIA.getOrDefault(id, 0.0))).formatted(Formatting.LIGHT_PURPLE), true);
+          } catch (Mishap m) {
+          stack.clear();
+          player.sendMessage(Text.literal("Mishap: " + m.getMessage()).formatted(Formatting.RED), true);
+          }
+          }
+          private static boolean consumeShard(ServerPlayerEntity player) {
+          PlayerInventory inv = player.getInventory();
+          for (int i = 0; i < inv.size(); i++) {
+          ItemStack st = inv.getStack(i);
+          if (st.isOf(Items.AMETHYST_SHARD)) {
+          st.decrement(1);
+          return true;
+          }
+          }
+          return false;
+          }
+          private static void run(MinecraftServer server, String cmd) {
+          try {
+          server.getCommandManager().getDispatcher().execute(cmd, server.getCommandSource().withSilent());
+          } catch (Exception ignored) {
+          }
+          }
+          public static String fmt(double d) {
+          if (d == Math.rint(d) && Math.abs(d) < 1e9) return Long.toString((long) d);
+          return String.format(Locale.ROOT, "%.2f", d);
+          }
+          public static String num3(double d) {
+          return String.format(Locale.ROOT, "%.3f", d);
+          }
+          private static String describe(Object o) {
+          if (o instanceof Double) return "a number";
+          if (o instanceof Vec) return "a vector";
+          if (o instanceof Ent) return "an entity";
+          return "something odd";
+          }
+          private static String stackString(Deque<Object> stack) {
+          StringBuilder sb = new StringBuilder("[");
+          Object[] arr = stack.toArray();
+          for (int i = arr.length - 1; i >= 0; i--) {
+          Object o = arr[i];
+          if (o instanceof Double d) sb.append(fmt(d));
+          else if (o instanceof Vec v) sb.append('(').append(fmt(v.x())).append(',').append(fmt(v.y())).append(',').append(fmt(v.z())).append(')');
+          else sb.append("Entity");
+          if (i > 0) sb.append(", ");
+          }
+          return sb.append(']').toString();
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/CastPayload.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.network.RegistryByteBuf;
+          import net.minecraft.network.codec.PacketCodec;
+          import net.minecraft.network.codec.PacketCodecs;
+          import net.minecraft.network.packet.CustomPayload;
+          import net.minecraft.util.Identifier;
+          public record CastPayload(boolean reset, String sig) implements CustomPayload {
+          public static final CustomPayload.Id<CastPayload> ID =
+          new CustomPayload.Id<>(Identifier.of(HexLite.MOD_ID, "cast"));
+          public static final PacketCodec<RegistryByteBuf, CastPayload> CODEC = PacketCodec.tuple(
+          PacketCodecs.BOOLEAN, CastPayload::reset,
+          PacketCodecs.STRING, CastPayload::sig,
+          CastPayload::new);
+          @Override
+          public CustomPayload.Id<? extends CustomPayload> getId() {
+          return ID;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/HexLite.java <<'EOF_X'
+          package dev.hexlite;
+          import net.fabricmc.api.ModInitializer;
+          import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+          import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.ItemGroups;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.registry.Registry;
+          import net.minecraft.registry.RegistryKey;
+          import net.minecraft.registry.RegistryKeys;
+          import net.minecraft.util.Identifier;
+          public class HexLite implements ModInitializer {
+          public static final String MOD_ID = "hexlite";
+          public static Item STAFF;
+          @Override
+          public void onInitialize() {
+          RegistryKey<Item> key = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, "staff"));
+          STAFF = Registry.register(Registries.ITEM, key,
+          new StaffItem(new Item.Settings().registryKey(key).maxCount(1)));
+          ItemGroupEvents.modifyEntriesEvent(ItemGroups.TOOLS).register(entries -> entries.add(STAFF));
+          PayloadTypeRegistry.playC2S().register(CastPayload.ID, CastPayload.CODEC);
+          ServerPlayNetworking.registerGlobalReceiver(CastPayload.ID,
+          (payload, context) -> Cast.handle(context.server(), context.player(), payload));
+          ServerPlayConnectionEvents.DISCONNECT.register(
+          (handler, server) -> Cast.forget(handler.getPlayer().getUuid()));
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/Patterns.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.Entity;
+          import java.util.LinkedHashMap;
+          import java.util.Map;
+          public final class Patterns {
+          public interface Action {
+          void run(Cast.Ctx c) throws Cast.Mishap;
+          }
+          public record Entry(String sig, String name, String desc, Action action) {}
+          public static final Map<String, Entry> BY_SIG = new LinkedHashMap<>();
+          private static void reg(String sig, String name, String desc, Action a) {
+          BY_SIG.put(sig, new Entry(sig, name, desc, a));
+          }
+          public static String name(String sig) {
+          Entry e = BY_SIG.get(sig);
+          return e == null ? null : e.name();
+          }
+          private static int bx(double v) { return (int) Math.floor(v); }
+          static {
+          reg("", "One", "push 1", c -> c.push(1.0));
+          reg("a", "Add", "a+b (numbers or vectors)", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (a instanceof Double x && b instanceof Double y) c.push(x + y);
+          else if (a instanceof Cast.Vec x && b instanceof Cast.Vec y) c.push(x.add(y));
+          else throw new Cast.Mishap("Add needs two numbers or two vectors");
+          });
+          reg("d", "Subtract", "a-b (numbers or vectors)", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (a instanceof Double x && b instanceof Double y) c.push(x - y);
+          else if (a instanceof Cast.Vec x && b instanceof Cast.Vec y) c.push(x.sub(y));
+          else throw new Cast.Mishap("Subtract needs two numbers or two vectors");
+          });
+          reg("e", "Multiply", "number*number or vector*number", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (a instanceof Double x && b instanceof Double y) c.push(x * y);
+          else if (a instanceof Cast.Vec x && b instanceof Double y) c.push(x.mul(y));
+          else if (a instanceof Double x && b instanceof Cast.Vec y) c.push(y.mul(x));
+          else throw new Cast.Mishap("Multiply needs numbers, or a vector and a number");
+          });
+          reg("q", "Divide", "number/number or vector/number", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (!(b instanceof Double y) || y == 0.0) throw new Cast.Mishap("Cannot divide by that");
+          if (a instanceof Double x) c.push(x / y);
+          else if (a instanceof Cast.Vec x) c.push(x.mul(1.0 / y));
+          else throw new Cast.Mishap("Divide needs a number or vector");
+          });
+          reg("w", "Duplicate", "copy the top iota", c -> {
+          Object a = c.pop();
+          c.push(a);
+          c.push(a);
+          });
+          reg("ea", "Swap", "swap the top two iotas", c -> {
+          Object b = c.pop(), a = c.pop();
+          c.push(b);
+          c.push(a);
+          });
+          reg("ad", "Discard", "drop the top iota", c -> c.pop());
+          reg("qaq", "Mind's Reflection", "push yourself", c -> c.push(new Cast.Ent(c.player.getUuid())));
+          reg("aa", "Compass", "entity -> its position", c -> {
+          Entity e = c.find(c.popEnt());
+          c.push(new Cast.Vec(e.getX(), e.getY(), e.getZ()));
+          });
+          reg("ww", "Eye Compass", "entity -> its eye position", c -> {
+          Entity e = c.find(c.popEnt());
+          c.push(new Cast.Vec(e.getX(), e.getEyeY(), e.getZ()));
+          });
+          reg("ee", "Alidade", "entity -> the direction it looks", c -> {
+          Entity e = c.find(c.popEnt());
+          double yaw = Math.toRadians(e.getYaw()), pitch = Math.toRadians(e.getPitch());
+          c.push(new Cast.Vec(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)));
+          });
+          reg("qq", "Construct Vector", "x y z -> vector", c -> {
+          double z = c.popNum(), y = c.popNum(), x = c.popNum();
+          c.push(new Cast.Vec(x, y, z));
+          });
+          reg("dd", "Deconstruct Vector", "vector -> x y z", c -> {
+          Cast.Vec v = c.popVec();
+          c.push(v.x());
+          c.push(v.y());
+          c.push(v.z());
+          });
+          reg("wew", "Explosion", "position, power(0.5-4) -> boom (costs 8/power)", c -> {
+          double power = Math.max(0.5, Math.min(4.0, c.popNum()));
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(8 * power);
+          c.at("positioned " + Cast.num3(p.x()) + " " + Cast.num3(p.y()) + " " + Cast.num3(p.z())
+          + " run summon tnt ~ ~ ~ {fuse:0,explosion_power:" + Cast.num3(power) + "f}");
+          });
+          reg("wdw", "Blink", "offset vector -> teleport yourself by it (max 16)", c -> {
+          Cast.Vec off = c.popVec();
+          double len = off.len();
+          if (len > 16.0) throw new Cast.Mishap("Blink is limited to 16 blocks");
+          c.spend(2 * len);
+          c.at("tp @s ~" + Cast.num3(off.x()) + " ~" + Cast.num3(off.y()) + " ~" + Cast.num3(off.z()));
+          });
+          reg("wqw", "Ignite", "position -> fire (cost 3)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(3);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:fire keep");
+          });
+          reg("waw", "Conjure Light", "position -> light block (cost 1)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(1);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:light[level=15] keep");
+          });
+          reg("wad", "Create Water", "position -> water source (cost 4)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(4);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:water keep");
+          });
+          reg("wde", "Break Block", "position -> break the block (cost 5)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(5);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:air destroy");
+          });
+          reg("aqw", "Mend", "entity -> heal it (cost 8)", c -> {
+          java.util.UUID id = c.popEnt();
+          c.find(id);
+          c.spend(8);
+          c.raw("effect give " + id + " minecraft:instant_health 1 1 true");
+          });
+          }
+          private Patterns() {}
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/StaffItem.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.Item;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.world.World;
+          public class StaffItem extends Item {
+          public static Runnable clientOpenScreen = () -> {};
+          public StaffItem(Settings settings) {
+          super(settings);
+          }
+          @Override
+          public ActionResult use(World world, PlayerEntity user, Hand hand) {
+          if (world.isClient()) {
+          clientOpenScreen.run();
+          }
+          return ActionResult.SUCCESS;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/staff.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/staff" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/lang
+          cat > src/main/resources/assets/hexlite/lang/en_us.json <<'EOF_X'
+          {
+            "item.hexlite.staff": "Staff"
+          }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/staff.json <<'EOF_X'
+          { "parent": "minecraft:item/handheld", "textures": { "layer0": "hexlite:item/staff" } }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/staff.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shaped",
+            "category": "equipment",
+            "pattern": ["  a", " s ", "s  "],
+            "key": { "a": "minecraft:amethyst_shard", "s": "minecraft:stick" },
+            "result": { "id": "hexlite:staff", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json <<'EOF_X'
+          {
+            "schemaVersion": 1,
+            "id": "hexlite",
+            "version": "${version}",
+            "name": "Hex Lite",
+            "description": "A simplified Hex-style casting mod: draw patterns on a hex grid with a staff to run a tiny stack machine.",
+            "authors": ["You"],
+            "license": "MIT",
+            "environment": "*",
+            "entrypoints": {
+              "main": ["dev.hexlite.HexLite"],
+              "client": ["dev.hexlite.HexLiteClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.18.1",
+              "minecraft": "~1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF_X
+      - run: gradle build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-jar
+          path: build/libs/*.jar
