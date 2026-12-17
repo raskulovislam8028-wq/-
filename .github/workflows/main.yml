@@ -348,6 +348,28 @@ jobs:
           }
           EOF_X
           mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/AmuletItem.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.Item;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.world.World;
+          public class AmuletItem extends Item {
+          public AmuletItem(Settings settings) {
+          super(settings);
+          }
+          @Override
+          public ActionResult use(World world, PlayerEntity user, Hand hand) {
+          if (!world.isClient() && user instanceof ServerPlayerEntity sp) {
+          Cast.castSealed(sp, user.getStackInHand(hand).get(HexLite.SPELL));
+          }
+          return ActionResult.SUCCESS;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
           cat > src/main/java/dev/hexlite/Cast.java <<'EOF_X'
           package dev.hexlite;
           import net.minecraft.entity.Entity;
@@ -360,6 +382,7 @@ jobs:
           import net.minecraft.text.Text;
           import net.minecraft.util.Formatting;
           import java.util.ArrayDeque;
+          import java.util.ArrayList;
           import java.util.Deque;
           import java.util.HashMap;
           import java.util.List;
@@ -372,6 +395,9 @@ jobs:
           private static final int MAX_STACK = 64;
           private static final Map<UUID, Deque<Object>> STACKS = new HashMap<>();
           private static final Map<UUID, Double> MEDIA = new HashMap<>();
+          private static final Map<UUID, List<String>> RECORDING = new HashMap<>();
+          public static MinecraftServer SERVER;
+          private static final String INSCRIBE = "wwe";
           public record Vec(double x, double y, double z) {
           public Vec add(Vec o) { return new Vec(x + o.x, y + o.y, z + o.z); }
           public Vec sub(Vec o) { return new Vec(x - o.x, y - o.y, z - o.z); }
@@ -447,16 +473,32 @@ jobs:
           public static void forget(UUID id) {
           STACKS.remove(id);
           MEDIA.remove(id);
+          RECORDING.remove(id);
           }
           public static void handle(MinecraftServer server, ServerPlayerEntity player, CastPayload payload) {
           UUID id = player.getUuid();
           if (payload.reset()) {
           STACKS.remove(id);
+          RECORDING.remove(id);
           return;
           }
           String sig = payload.sig();
           if (sig.length() > 16 || !sig.matches("[weadq]*")) return;
           if (!player.getMainHandStack().isOf(HexLite.STAFF) && !player.getOffHandStack().isOf(HexLite.STAFF)) return;
+          if (sig.equals(INSCRIBE)) {
+          toggleRecording(player);
+          return;
+          }
+          List<String> rec = RECORDING.get(id);
+          if (rec != null) {
+          if (!Patterns.BY_SIG.containsKey(sig)) {
+          player.sendMessage(Text.literal("Unknown pattern, not recorded").formatted(Formatting.RED), true);
+          return;
+          }
+          rec.add(sig);
+          player.sendMessage(Text.literal("Recorded: " + Patterns.name(sig) + " (" + rec.size() + ")").formatted(Formatting.AQUA), true);
+          return;
+          }
           Patterns.Entry entry = Patterns.BY_SIG.get(sig);
           Deque<Object> stack = STACKS.computeIfAbsent(id, k -> new ArrayDeque<>());
           if (entry == null) {
@@ -470,6 +512,52 @@ jobs:
           + fmt(MEDIA.getOrDefault(id, 0.0))).formatted(Formatting.LIGHT_PURPLE), true);
           } catch (Mishap m) {
           stack.clear();
+          player.sendMessage(Text.literal("Mishap: " + m.getMessage()).formatted(Formatting.RED), true);
+          }
+          }
+          private static void toggleRecording(ServerPlayerEntity player) {
+          UUID id = player.getUuid();
+          List<String> rec = RECORDING.get(id);
+          if (rec == null) {
+          RECORDING.put(id, new ArrayList<>());
+          player.sendMessage(Text.literal("Sealing: draw the spell, then draw Inscribe again").formatted(Formatting.AQUA), true);
+          return;
+          }
+          RECORDING.remove(id);
+          ItemStack amulet = player.getMainHandStack().isOf(HexLite.AMULET) ? player.getMainHandStack()
+          : player.getOffHandStack().isOf(HexLite.AMULET) ? player.getOffHandStack() : null;
+          if (amulet == null) {
+          player.sendMessage(Text.literal("Hold an Amulet in your other hand to seal").formatted(Formatting.RED), true);
+          return;
+          }
+          if (rec.isEmpty()) {
+          player.sendMessage(Text.literal("Nothing was recorded").formatted(Formatting.RED), true);
+          return;
+          }
+          StringBuilder sb = new StringBuilder();
+          for (String s : rec) {
+          if (sb.length() > 0) sb.append(',');
+          sb.append(s.isEmpty() ? "_" : s);
+          }
+          amulet.set(HexLite.SPELL, sb.toString());
+          player.sendMessage(Text.literal("Sealed " + rec.size() + " patterns into the amulet").formatted(Formatting.LIGHT_PURPLE), true);
+          }
+          public static void castSealed(ServerPlayerEntity player, String data) {
+          if (SERVER == null) return;
+          if (data == null || data.isEmpty()) {
+          player.sendMessage(Text.literal("The amulet is empty").formatted(Formatting.GRAY), true);
+          return;
+          }
+          Deque<Object> stack = new ArrayDeque<>();
+          try {
+          for (String raw : data.split(",")) {
+          String sig = raw.equals("_") ? "" : raw;
+          Patterns.Entry e = Patterns.BY_SIG.get(sig);
+          if (e == null) throw new Mishap("Unknown pattern in the amulet");
+          e.action().run(new Ctx(SERVER, player, stack));
+          }
+          player.sendMessage(Text.literal("Amulet cast").formatted(Formatting.LIGHT_PURPLE), true);
+          } catch (Mishap m) {
           player.sendMessage(Text.literal("Mishap: " + m.getMessage()).formatted(Formatting.RED), true);
           }
           }
@@ -543,11 +631,14 @@ jobs:
           mkdir -p src/main/java/dev/hexlite
           cat > src/main/java/dev/hexlite/HexLite.java <<'EOF_X'
           package dev.hexlite;
+          import com.mojang.serialization.Codec;
           import net.fabricmc.api.ModInitializer;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
           import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
           import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
           import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
           import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+          import net.minecraft.component.ComponentType;
           import net.minecraft.item.Item;
           import net.minecraft.item.ItemGroups;
           import net.minecraft.registry.Registries;
@@ -558,12 +649,24 @@ jobs:
           public class HexLite implements ModInitializer {
           public static final String MOD_ID = "hexlite";
           public static Item STAFF;
+          public static Item AMULET;
+          public static ComponentType<String> SPELL;
           @Override
           public void onInitialize() {
           RegistryKey<Item> key = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, "staff"));
           STAFF = Registry.register(Registries.ITEM, key,
           new StaffItem(new Item.Settings().registryKey(key).maxCount(1)));
-          ItemGroupEvents.modifyEntriesEvent(ItemGroups.TOOLS).register(entries -> entries.add(STAFF));
+          SPELL = Registry.register(Registries.DATA_COMPONENT_TYPE, Identifier.of(MOD_ID, "spell"),
+          ComponentType.<String>builder().codec(Codec.STRING).build());
+          RegistryKey<Item> amuletKey = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, "amulet"));
+          AMULET = Registry.register(Registries.ITEM, amuletKey,
+          new AmuletItem(new Item.Settings().registryKey(amuletKey).maxCount(1)));
+          ItemGroupEvents.modifyEntriesEvent(ItemGroups.TOOLS).register(entries -> {
+          entries.add(STAFF);
+          entries.add(AMULET);
+          });
+          ServerLifecycleEvents.SERVER_STARTED.register(s -> Cast.SERVER = s);
+          ServerLifecycleEvents.SERVER_STOPPED.register(s -> Cast.SERVER = null);
           PayloadTypeRegistry.playC2S().register(CastPayload.ID, CastPayload.CODEC);
           ServerPlayNetworking.registerGlobalReceiver(CastPayload.ID,
           (payload, context) -> Cast.handle(context.server(), context.player(), payload));
@@ -631,6 +734,7 @@ jobs:
           c.push(a);
           });
           reg("ad", "Discard", "drop the top iota", c -> c.pop());
+          reg("wwe", "Inscribe", "start/finish sealing a spell into the amulet in your other hand", c -> {});
           reg("ewe", "Pack", "wrap the whole stack into one list on top", c -> {
           if (c.stack.isEmpty()) throw new Cast.Mishap("Nothing to pack");
           java.util.List<Object> items = new java.util.ArrayList<>();
@@ -740,21 +844,42 @@ jobs:
           }
           EOF_X
           mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/amulet.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/amulet" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
           cat > src/main/resources/assets/hexlite/items/staff.json <<'EOF_X'
           { "model": { "type": "minecraft:model", "model": "hexlite:item/staff" } }
           EOF_X
           mkdir -p src/main/resources/assets/hexlite/lang
           cat > src/main/resources/assets/hexlite/lang/en_us.json <<'EOF_X'
           {
-            "item.hexlite.staff": "Staff"
+            "item.hexlite.staff": "Staff",
+            "item.hexlite.amulet": "Amulet"
           }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/amulet.json <<'EOF_X'
+          { "parent": "minecraft:item/generated", "textures": { "layer0": "hexlite:item/amulet" } }
           EOF_X
           mkdir -p src/main/resources/assets/hexlite/models/item
           cat > src/main/resources/assets/hexlite/models/item/staff.json <<'EOF_X'
           { "parent": "minecraft:item/handheld", "textures": { "layer0": "hexlite:item/staff" } }
           EOF_X
           mkdir -p src/main/resources/assets/hexlite/textures/item
+          echo 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWklEQVR4nGNgoBVYtWrLf2xskjWTZQjFBqBrIFkzDFS47fsPwmRrRMckad5X8R8FE20IsubXZyEY2RCibYdpRjaEoCsoNoBiL6C7gqxARDaErGjEZhDJGkkBAEwN3h0GKxjtAAAAAElFTkSuQmCC' | base64 -d > src/main/resources/assets/hexlite/textures/item/amulet.png
+          mkdir -p src/main/resources/assets/hexlite/textures/item
           echo 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAM0lEQVR4nGNgGAiwL+//fxCelmL0nyzNr09ADKDIdrIMqAjQIN9mkGay/DyqeUhpHroAAFUnQezuV048AAAAAElFTkSuQmCC' | base64 -d > src/main/resources/assets/hexlite/textures/item/staff.png
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/amulet.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shaped",
+            "category": "equipment",
+            "pattern": [" s ", "s s", " a "],
+            "key": { "s": "minecraft:string", "a": "minecraft:amethyst_shard" },
+            "result": { "id": "hexlite:amulet", "count": 1 }
+          }
+          EOF_X
           mkdir -p src/main/resources/data/hexlite/recipe
           cat > src/main/resources/data/hexlite/recipe/staff.json <<'EOF_X'
           {
