@@ -913,7 +913,325 @@ jobs:
             }
           }
           EOF_X
-      - run: gradle build
+mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/Draw.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.client.gui.DrawContext;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Set;
+          final class Draw {
+          private static final int[][] DIRS = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}};
+          private static final Map<String, double[][]> CACHE = new HashMap<>();
+          private Draw() {}
+          static void line(DrawContext ctx, double x1, double y1, double x2, double y2, int color) {
+          double len = Math.hypot(x2 - x1, y2 - y1);
+          int steps = Math.max(1, (int) (len / 1.5));
+          for (int i = 0; i <= steps; i++) {
+          double t = (double) i / steps;
+          int x = (int) Math.round(x1 + (x2 - x1) * t);
+          int y = (int) Math.round(y1 + (y2 - y1) * t);
+          ctx.fill(x - 1, y - 1, x + 1, y + 1, color);
+          }
+          }
+          static void mini(DrawContext ctx, String sig, int cx, int cy, double s) {
+          double[][] pts = CACHE.computeIfAbsent(sig, Draw::points);
+          for (int i = 1; i < pts.length; i++) {
+          line(ctx, cx + pts[i - 1][0] * s, cy + pts[i - 1][1] * s, cx + pts[i][0] * s, cy + pts[i][1] * s, 0xFFC77DFF);
+          }
+          int sx = (int) Math.round(cx + pts[0][0] * s), sy = (int) Math.round(cy + pts[0][1] * s);
+          int ex = (int) Math.round(cx + pts[pts.length - 1][0] * s), ey = (int) Math.round(cy + pts[pts.length - 1][1] * s);
+          ctx.fill(sx - 2, sy - 2, sx + 2, sy + 2, 0xFF1D9E75);
+          ctx.fill(ex - 1, ey - 1, ex + 1, ey + 1, 0xFFD85A30);
+          }
+          private static long edgeKey(int[] a, int[] b) {
+          long k1 = ((long) (a[0] + 16) << 8) | (a[1] + 16);
+          long k2 = ((long) (b[0] + 16) << 8) | (b[1] + 16);
+          long lo = Math.min(k1, k2), hi = Math.max(k1, k2);
+          return (lo << 16) | hi;
+          }
+          private static double[][] points(String sig) {
+          for (int start = 0; start < 6; start++) {
+          List<int[]> pts = new ArrayList<>();
+          Set<Long> used = new HashSet<>();
+          int[] cur = {0, 0};
+          pts.add(cur);
+          int d = start;
+          boolean ok = true;
+          for (int i = 0; i <= sig.length(); i++) {
+          if (i > 0) {
+          char ch = sig.charAt(i - 1);
+          int off = ch == 'e' ? 1 : ch == 'd' ? 2 : ch == 'a' ? 4 : ch == 'q' ? 5 : 0;
+          d = (d + off) % 6;
+          }
+          int[] nxt = {cur[0] + DIRS[d][0], cur[1] + DIRS[d][1]};
+          if (!used.add(edgeKey(cur, nxt))) {
+          ok = false;
+          break;
+          }
+          pts.add(nxt);
+          cur = nxt;
+          }
+          if (!ok) continue;
+          double[][] out = new double[pts.size()][2];
+          double minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+          for (int i = 0; i < out.length; i++) {
+          int[] p = pts.get(i);
+          double x = p[0] + p[1] / 2.0, y = p[1] * Math.sqrt(3) / 2.0;
+          out[i][0] = x;
+          out[i][1] = y;
+          minx = Math.min(minx, x);
+          maxx = Math.max(maxx, x);
+          miny = Math.min(miny, y);
+          maxy = Math.max(maxy, y);
+          }
+          double cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+          for (double[] o : out) {
+          o[0] -= cx;
+          o[1] -= cy;
+          }
+          return out;
+          }
+          return new double[][]{{0, 0}};
+          }
+          }
+          EOF_X
+          mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/BookScreen.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.text.Text;
+          import java.util.ArrayList;
+          import java.util.List;
+          public class BookScreen extends Screen {
+          private record Page(String title, String[] steps, String text) {}
+          private static final String[] BREAK = {"qaq", "ww", "qaq", "ee", "", "e", "a"};
+          private static String[] with(String last) {
+          String[] out = new String[BREAK.length + 1];
+          System.arraycopy(BREAK, 0, out, 0, BREAK.length);
+          out[BREAK.length] = last;
+          return out;
+          }
+          private static final Page[] PAGES = {
+          new Page("Как читать книгу", new String[]{},
+          "Рисунок — это команда. Рисуйте его посохом на сетке: зажмите левую кнопку и ведите по точкам, отпустите. Команды выполняются по очереди и кладут результат в стопку (стек). Зелёная точка — начало рисунка, красная — конец. Рисовать можно под любым углом. Каждое заклинание тратит ману: один осколок аметиста в инвентаре даёт 10."),
+          new Page("Вода у ног", new String[]{"qaq", "aa", "wad"},
+          "Mind's Reflection кладёт в стопку вас. Compass берёт вас и кладёт вашу позицию. Create Water ставит воду в этой точке. Цена: 4 маны."),
+          new Page("Сломать блок перед собой", with("wde"),
+          "Eye Compass даёт позицию глаз, Alidade даёт направление взгляда. Число 1 умножается на взгляд, и всё складывается в точку перед глазами. Break Block ломает блок в ней. Цена: 5 маны."),
+          new Page("Поставить блок перед собой", with("wea"),
+          "Так же собирается точка перед глазами, но в конце рисуется Place Block: он ставит булыжник, если место свободно. Цена: 3 маны."),
+          new Page("Свет перед собой", with("waw"),
+          "Точка перед глазами и в конце Conjure Light: ставит невидимый источник света. Цена: 1 мана. Для огня вместо него рисуйте Ignite."),
+          new Page("Прыжок вперёд", new String[]{"qaq", "ee", "", "w", "a", "w", "e", "e", "wdw"},
+          "Направление взгляда умножается на 4 (1+1=2, потом 2*2=4), и Blink переносит вас на 4 блока вперёд. Максимум 16 блоков. Цена: 8 маны."),
+          new Page("Амулет", new String[]{"wwe", "qaq", "aa", "wad", "wwe"},
+          "Амулет в левую руку, посох в правую. Нарисуйте Inscribe: пошла запись, рисунки не выполняются. Нарисуйте заклинание (здесь вода), потом снова Inscribe: заклинание запечатано. ПКМ по амулету выполняет его."),
+          new Page("Pack и Unpack", new String[]{"ewe", "qwq"},
+          "Pack собирает весь стек в один список, и он занимает одно место. Unpack раскладывает список обратно. Так можно хранить больше, чем помещается в стопку."),
+          new Page("Ещё фигуры", new String[]{"wew", "wqw", "aqw"},
+          "Explosion: позиция и сила дают взрыв (8 маны за единицу силы). Ignite: позиция, огонь, 3 маны. Mend: существо, лечение, 8 маны. Полный список с картинками слева в окне посоха."),
+          };
+          private int page = 0;
+          public BookScreen() {
+          super(Text.literal("Spellbook"));
+          }
+          @Override
+          public boolean shouldCloseOnEsc() {
+          return false;
+          }
+          @Override
+          protected void init() {
+          addDrawableChild(ButtonWidget.builder(Text.literal("<"), b -> page = Math.max(0, page - 1))
+          .dimensions(width / 2 - 52, height - 26, 30, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal(">"), b -> page = Math.min(PAGES.length - 1, page + 1))
+          .dimensions(width / 2 + 22, height - 26, 30, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal("Close"), b -> MinecraftClient.getInstance().setScreen(null))
+          .dimensions(width - 70, height - 26, 62, 20).build());
+          }
+          private List<String> wrap(String text, int maxW) {
+          List<String> lines = new ArrayList<>();
+          StringBuilder cur = new StringBuilder();
+          for (String word : text.split(" ")) {
+          String t = cur.length() == 0 ? word : cur + " " + word;
+          if (textRenderer.getWidth(t) <= maxW) {
+          cur.setLength(0);
+          cur.append(t);
+          } else {
+          if (cur.length() > 0) lines.add(cur.toString());
+          cur.setLength(0);
+          cur.append(word);
+          }
+          }
+          if (cur.length() > 0) lines.add(cur.toString());
+          return lines;
+          }
+          @Override
+          public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+          super.render(ctx, mouseX, mouseY, delta);
+          ctx.fill(6, 6, width - 6, height - 32, 0xCC17141F);
+          Page p = PAGES[page];
+          ctx.drawTextWithShadow(textRenderer, p.title(), 14, 12, 0xFFFFD27F);
+          int cell = 44;
+          int cols = Math.max(1, (width - 28) / cell);
+          int y0 = 26;
+          for (int i = 0; i < p.steps().length; i++) {
+          String sig = p.steps()[i];
+          int cx = 14 + (i % cols) * cell + cell / 2;
+          int cy = y0 + (i / cols) * (cell + 12) + 20;
+          Draw.mini(ctx, sig, cx, cy, 5.5);
+          ctx.drawTextWithShadow(textRenderer, String.valueOf(i + 1), cx - cell / 2 + 2, cy - 18, 0xFF9A9AB8);
+          String name = textRenderer.trimToWidth(Patterns.name(sig), cell - 2);
+          ctx.drawTextWithShadow(textRenderer, name, cx - textRenderer.getWidth(name) / 2, cy + 14, 0xFFC9C9E0);
+          }
+          int rows = (p.steps().length + cols - 1) / cols;
+          int ty = y0 + rows * (cell + 12) + 6;
+          for (String line : wrap(p.text(), width - 32)) {
+          if (ty > height - 44) break;
+          ctx.drawTextWithShadow(textRenderer, line, 14, ty, 0xFFE0E0F0);
+          ty += 10;
+          }
+          ctx.drawTextWithShadow(textRenderer, (page + 1) + "/" + PAGES.length, width / 2 - 8, height - 20, 0xFFAAAAAA);
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/SpellbookItem.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.Item;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.world.World;
+          public class SpellbookItem extends Item {
+          public static Runnable clientOpen = () -> {};
+          public SpellbookItem(Settings settings) {
+          super(settings);
+          }
+          @Override
+          public ActionResult use(World world, PlayerEntity user, Hand hand) {
+          if (world.isClient()) {
+          clientOpen.run();
+          }
+          return ActionResult.SUCCESS;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/spellbook.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/spellbook" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/spellbook.json <<'EOF_X'
+          { "parent": "minecraft:item/generated", "textures": { "layer0": "hexlite:item/spellbook" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/lang
+          cat > src/main/resources/assets/hexlite/lang/en_us.json <<'EOF_X'
+          {
+            "item.hexlite.staff": "Staff",
+            "item.hexlite.amulet": "Amulet",
+            "item.hexlite.spellbook": "Spellbook"
+          }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/textures/item
+          echo 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAARElEQVR4nGNgGFSgJ8D8PzEYpwFuypL/82w0CGL6GFDhtg8Dk2zAiZ7/cEy2AV8fUmgAxS6gyACKAnHg0gExGKcBAwIAbxn0xUv9TYMAAAAASUVORK5CYII=' | base64 -d > src/main/resources/assets/hexlite/textures/item/spellbook.png
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/spellbook.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shapeless",
+            "category": "misc",
+            "ingredients": ["minecraft:book", "minecraft:amethyst_shard"],
+            "result": { "id": "hexlite:spellbook", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/loot_table/chests
+          cat > src/main/resources/data/hexlite/loot_table/chests/ruin.json <<'EOF_X'
+          {
+            "type": "minecraft:chest",
+            "pools": [
+              { "rolls": 1, "entries": [ { "type": "minecraft:item", "name": "hexlite:spellbook" } ] },
+              {
+                "rolls": { "type": "minecraft:uniform", "min": 2, "max": 4 },
+                "entries": [
+                  { "type": "minecraft:item", "name": "minecraft:amethyst_shard", "weight": 6,
+                    "functions": [ { "function": "minecraft:set_count", "count": { "type": "minecraft:uniform", "min": 2, "max": 6 } } ] },
+                  { "type": "minecraft:item", "name": "minecraft:string", "weight": 3,
+                    "functions": [ { "function": "minecraft:set_count", "count": { "type": "minecraft:uniform", "min": 2, "max": 5 } } ] },
+                  { "type": "minecraft:item", "name": "minecraft:stick", "weight": 3 },
+                  { "type": "minecraft:item", "name": "hexlite:staff", "weight": 2 },
+                  { "type": "minecraft:item", "name": "hexlite:amulet", "weight": 2 }
+                ]
+              }
+            ]
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/structure
+          cat > src/main/resources/data/hexlite/worldgen/structure/ruin.json <<'EOF_X'
+          {
+            "type": "minecraft:jigsaw",
+            "biomes": "#hexlite:has_ruin",
+            "step": "surface_structures",
+            "spawn_overrides": {},
+            "terrain_adaptation": "beard_thin",
+            "start_pool": "hexlite:ruin/start",
+            "size": 1,
+            "start_height": { "absolute": 0 },
+            "project_start_to_heightmap": "WORLD_SURFACE_WG",
+            "max_distance_from_center": 80,
+            "use_expansion_hack": false
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/structure_set
+          cat > src/main/resources/data/hexlite/worldgen/structure_set/ruin.json <<'EOF_X'
+          {
+            "structures": [ { "structure": "hexlite:ruin", "weight": 1 } ],
+            "placement": { "type": "minecraft:random_spread", "spacing": 20, "separation": 8, "salt": 1827364 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/template_pool/ruin
+          cat > src/main/resources/data/hexlite/worldgen/template_pool/ruin/start.json <<'EOF_X'
+          {
+            "fallback": "minecraft:empty",
+            "elements": [
+              { "weight": 1, "element": { "element_type": "minecraft:single_pool_element", "location": "hexlite:ruin/ruin1", "processors": "minecraft:empty", "projection": "rigid" } }
+            ]
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/tags/worldgen/biome
+          cat > src/main/resources/data/hexlite/tags/worldgen/biome/has_ruin.json <<'EOF_X'
+          { "values": [ "#minecraft:is_overworld" ] }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/structure/ruin
+          echo 'H4sIAAAAAAAC/42WS4/TMBSFr193kswCCQQLZsRfYA9blgjNArGtktRtrUnjKHYF5dfjzqgPlTg9ldLKvZ/P7bHTE1dEJeng/lpFRIfrLl368FnS3VB3NkZbHYYF6R/11tKHrettO9ar+CVE39tFM7r2OdCx/niub30I+8Uk9elMpff22S6nufcXnG+azr5Qp/LDdbMp6M2FxibVKqqeRj/YMTobCuJV3bp+TSb4XdykSXE/WOKQvutsQfe/62jHzq/XdklmVXfB0kn641k6DeNmH+Ki7XYhzch0kbsho1kSN51P5g/L/VSSGnw4bsrppdLPjGnyy2CaEQAjAUYBjAYYAzA8w4gJ7yrDCICRAKMARgOMARieYeSEd5FhBMBIgFEAowHGAAzPMGrCu84wAmAkwCiA0QBjAIZnGD3hXWYYATASYBTAaIAxAMMzjAGyzgBZZ4CsM0DWGSDrDJB1Bsg6BrKOgaxjIOsYyDoGso6BrGMg6+iYiTeeFxJg1I3/DgO9GOjFQK+jLwZ8MeCLAV8M+GLA11wvMbGGIsPM9ZKAjgR0NKCjAR0D6BhwT8WNjOIJRmR0JKAjAR0N6GhAxwA65sbzXVzlj6lI9U0sSLrlf+f2gsrv3sefdTrh07uN/dO5aF9L4fO4cz1l7r7L1eXMTporprB9dIeje/V6K9x/q2P9y47B+dTn7Vf6B2aTPB46DQAA' | base64 -d > src/main/resources/data/hexlite/structure/ruin/ruin1.nbt
+          python3 - <<'EOF_P'
+          def patch(path, pairs):
+              t = open(path, encoding='utf-8').read()
+              for a, b in pairs:
+                  assert a in t, a
+                  t = t.replace(a, b, 1)
+              open(path, 'w', encoding='utf-8').write(t)
+          patch('src/main/java/dev/hexlite/Patterns.java', [('reg("wwe", "Inscribe"', '''reg("wea", "Place Block", "position -> cobblestone if the spot is free (cost 3)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(3);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:cobblestone keep");
+          });
+          reg("wwe", "Inscribe"''')])
+          patch('src/main/java/dev/hexlite/HexLite.java', [
+          ('public static Item AMULET;', 'public static Item AMULET;\npublic static Item SPELLBOOK;'),
+          ('ItemGroupEvents.modifyEntriesEvent(ItemGroups.TOOLS).register(entries -> {', '''RegistryKey<Item> bookKey = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, "spellbook"));
+          SPELLBOOK = Registry.register(Registries.ITEM, bookKey,
+          new SpellbookItem(new Item.Settings().registryKey(bookKey).maxCount(1)));
+          ItemGroupEvents.modifyEntriesEvent(ItemGroups.TOOLS).register(entries -> {'''),
+          ('entries.add(AMULET);', 'entries.add(AMULET);\nentries.add(SPELLBOOK);')])
+          patch('src/client/java/dev/hexlite/HexLiteClient.java', [('setScreen(new CastScreen());', 'setScreen(new CastScreen());\nSpellbookItem.clientOpen = () -> MinecraftClient.getInstance().setScreen(new BookScreen());')])
+          EOF_P      - run: gradle build
       - uses: actions/upload-artifact@v4
         with:
           name: mod-jar
