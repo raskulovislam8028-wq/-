@@ -141,7 +141,7 @@ public class BookScreen extends Screen {
                 String sig = Patterns.sigOf(name);
                 int cx = lx + 10 + (i % cols) * cell + cell / 2;
                 int cy = y0 + (i / cols) * 46 + 16;
-                Draw.mini(ctx, sig, cx, cy, 5, ink, 0xFF2E8B57, 0xFFB5442A);
+                Draw.mini(ctx, sig, cx, cy, 5, ink, 0xFF2E8B57);
                 ctx.drawTextWithShadow(textRenderer, String.valueOf(i + 1), cx - cell / 2 + 2, cy - 14, soft);
                 String shown = textRenderer.trimToWidth(name, cell - 2);
                 ctx.drawTextWithShadow(textRenderer, shown, cx - textRenderer.getWidth(shown) / 2, cy + 14, text);
