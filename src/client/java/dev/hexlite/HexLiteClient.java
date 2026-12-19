@@ -7,5 +7,7 @@ public class HexLiteClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         StaffItem.clientOpenScreen = () -> MinecraftClient.getInstance().setScreen(new CastScreen());
+        GuideBookItem.clientOpenBook = volume ->
+                MinecraftClient.getInstance().setScreen(new BookScreen(volume));
     }
 }
