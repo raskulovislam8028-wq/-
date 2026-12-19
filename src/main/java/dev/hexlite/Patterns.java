@@ -144,6 +144,14 @@ public final class Patterns {
             c.raw("effect give " + id + " minecraft:instant_health 1 1 true");
         });
     }
-
+public static String sigOf(String name) {
+    if (name == null) return null;
+    for (Entry entry : BY_SIG.values()) {
+        if (entry.name().equalsIgnoreCase(name)) {
+            return entry.sig();
+        }
+    }
+    return null;
+}
     private Patterns() {}
 }
