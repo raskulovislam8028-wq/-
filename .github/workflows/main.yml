@@ -962,7 +962,8 @@ jobs:
           MEDIA.put(player.getUuid(), media - cost);
           }
           public void at(String command) {
-          run(server, "execute as " + player.getUuid() + " at @s run " + command);
+          String sub = command.startsWith("positioned ") ? "" : "run ";
+          run(server, "execute as " + player.getUuid() + " at @s " + sub + command);
           }
           public void raw(String command) {
           run(server, command);
