@@ -1,33 +1,1925 @@
 name: build
-
 on:
   push:
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 9.2.0
+      - name: src
+        run: |
+          set -e
+          cat > build.gradle <<'EOF_X'
+          plugins {
+              id 'fabric-loom' version '1.14-SNAPSHOT'
+              id 'maven-publish'
+          }
 
-      - name: Build mod
-        run: gradle build
+          version = project.mod_version
+          group = project.maven_group
 
-      - name: Upload JAR
-        uses: actions/upload-artifact@v4
+          base { archivesName = project.archives_base_name }
+
+          repositories { }
+
+          loom {
+              splitEnvironmentSourceSets()
+              mods {
+                  "hexlite" {
+                      sourceSet sourceSets.main
+                      sourceSet sourceSets.client
+                  }
+              }
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": inputs.properties.version }
+          }
+
+          tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF_X
+          cat > gen_assets.py <<'EOF_X'
+          import gzip
+          import io
+          import os
+          import struct
+          import zlib
+          R = 'src/main/resources/'
+          def png(path, px):
+              raw = b''.join(b'\x00' + b''.join(bytes(p) for p in row) for row in px)
+              def ch(t, d):
+                  c = struct.pack('>I', len(d)) + t + d
+                  return c + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+              data = (b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>IIBBBBB', 16, 16, 8, 6, 0, 0, 0))
+                      + ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b''))
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              open(path, 'wb').write(data)
+          def empty():
+              return [[(0, 0, 0, 0)] * 16 for _ in range(16)]
+          def book(cover, dark, light, gem):
+              px = empty()
+              for y in range(2, 14):
+                  for x in range(3, 13):
+                      px[y][x] = cover
+              for y in range(2, 14):
+                  px[y][3] = dark
+              for x in range(3, 13):
+                  px[2][x] = light
+                  px[13][x] = dark
+              for y in range(11, 13):
+                  for x in range(4, 12):
+                      px[y][x] = (235, 225, 200, 255)
+              for y in range(5, 10):
+                  for x in range(6, 11):
+                      px[y][x] = gem[0]
+              for y in range(6, 9):
+                  for x in range(7, 10):
+                      px[y][x] = gem[1]
+              px[7][8] = gem[2]
+              return px
+          def staff():
+              px = empty()
+              for i in range(3, 15):
+                  px[15 - i][i] = (120, 80, 40, 255)
+                  if i + 1 < 16:
+                      px[15 - i][i + 1] = (150, 100, 50, 255)
+              for (x, y) in [(12, 3), (13, 2), (14, 1), (13, 3), (14, 2), (12, 2), (13, 1), (14, 3), (12, 4)]:
+                  px[y][x] = (190, 110, 255, 255)
+              px[2][13] = (235, 200, 255, 255)
+              return px
+          def amulet():
+              px = empty()
+              for (x, y) in [(6, 1), (9, 1), (5, 2), (10, 2), (5, 3), (10, 3), (6, 4), (9, 4)]:
+                  px[y][x] = (170, 170, 180, 255)
+              for y in range(16):
+                  for x in range(16):
+                      d = ((x - 7.5) ** 2 + (y - 9.5) ** 2) ** 0.5
+                      if d <= 4.6:
+                          px[y][x] = (120, 70, 190, 255)
+                      if d <= 3.2:
+                          px[y][x] = (190, 120, 255, 255)
+                      if d <= 1.6:
+                          px[y][x] = (235, 205, 255, 255)
+              return px
+          T = R + 'assets/hexlite/textures/item/'
+          png(T + 'staff.png', staff())
+          png(T + 'amulet.png', amulet())
+          png(T + 'book_break.png', book((140, 45, 40, 255), (85, 25, 22, 255), (175, 75, 60, 255),
+                                         [(60, 60, 70, 255), (130, 130, 150, 255), (240, 240, 250, 255)]))
+          png(T + 'book_build.png', book((40, 110, 70, 255), (22, 70, 42, 255), (70, 150, 100, 255),
+                                         [(150, 110, 40, 255), (230, 190, 80, 255), (255, 245, 200, 255)]))
+          png(T + 'book_blast.png', book((200, 110, 30, 255), (130, 65, 15, 255), (235, 150, 60, 255),
+                                         [(170, 30, 30, 255), (240, 90, 60, 255), (255, 225, 150, 255)]))
+          png(T + 'grimoire.png', book((70, 40, 120, 255), (40, 20, 75, 255), (110, 70, 170, 255),
+                                       [(200, 170, 40, 255), (250, 220, 90, 255), (255, 250, 210, 255)]))
+          def s(n):
+              b = n.encode()
+              return struct.pack('>H', len(b)) + b
+          def comp(items):
+              out = b''
+              for n, t, p in items:
+                  out += bytes([t]) + s(n) + p
+              return out + b'\x00'
+          def lst(t, payloads):
+              return bytes([t]) + struct.pack('>i', len(payloads)) + b''.join(payloads)
+          def i32(v):
+              return struct.pack('>i', v)
+          def structure(path, size, palette, blocks):
+              def pal_entry(name, props):
+                  items = [('Name', 8, s(name))]
+                  if props:
+                      items.append(('Properties', 10, comp([(k, 8, s(v)) for k, v in props.items()])))
+                  return comp(items)
+              bl = []
+              for (x, y, z, state, nbt) in blocks:
+                  items = [('pos', 9, lst(3, [i32(x), i32(y), i32(z)])), ('state', 3, i32(state))]
+                  if nbt:
+                      items.append(('nbt', 10, nbt))
+                  bl.append(comp(items))
+              root = comp([('size', 9, lst(3, [i32(v) for v in size])),
+                           ('palette', 9, lst(10, [pal_entry(n, p) for n, p in palette])),
+                           ('blocks', 9, lst(10, bl)),
+                           ('entities', 9, bytes([10]) + struct.pack('>i', 0)),
+                           ('DataVersion', 3, i32(4667))])
+              buf = io.BytesIO()
+              with gzip.GzipFile(fileobj=buf, mode='wb', mtime=0) as g:
+                  g.write(b'\x0a' + s('') + root)
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              open(path, 'wb').write(buf.getvalue())
+          def chest_nbt(loot):
+              return comp([('id', 8, s('minecraft:chest')), ('LootTable', 8, s(loot))])
+          def chest(face):
+              return ('minecraft:chest', {'facing': face, 'type': 'single', 'waterlogged': 'false'})
+          # ---------- ruin ----------
+          pal = [('minecraft:stone_bricks', None), ('minecraft:mossy_stone_bricks', None),
+                 ('minecraft:cracked_stone_bricks', None), ('minecraft:cobblestone', None),
+                 ('minecraft:mossy_cobblestone', None), chest('south'),
+                 ('minecraft:amethyst_cluster', {'facing': 'up', 'waterlogged': 'false'})]
+          blocks = []
+          for x in range(7):
+              for z in range(7):
+                  blocks.append((x, 0, z, [0, 1, 2, 3, 4][(x * 3 + z * 5) % 5], None))
+          for (x, z) in [(0, 0), (6, 0), (0, 6), (6, 6)]:
+              for y in (1, 2, 3):
+                  blocks.append((x, y, z, 0 if y < 3 else 2, None))
+          for x in (1, 2, 4, 5):
+              blocks.append((x, 1, 0, 1, None))
+              blocks.append((x, 1, 6, 0, None))
+          for z in (1, 2, 4, 5):
+              blocks.append((0, 1, z, 0, None))
+              blocks.append((6, 1, z, 1, None))
+          blocks.append((3, 1, 3, 5, chest_nbt('hexlite:chests/ruin')))
+          blocks.append((1, 1, 1, 6, None))
+          blocks.append((5, 1, 5, 6, None))
+          structure(R + 'data/hexlite/structure/ruin/ruin1.nbt', (7, 4, 7), pal, blocks)
+          # ---------- mage tower ----------
+          pal = [('minecraft:stone_bricks', None), ('minecraft:mossy_stone_bricks', None),
+                 ('minecraft:cracked_stone_bricks', None), ('minecraft:cobblestone', None),
+                 ('minecraft:mossy_cobblestone', None), ('minecraft:oak_planks', None),
+                 ('minecraft:ladder', {'facing': 'west', 'waterlogged': 'false'}), chest('east'),
+                 ('minecraft:lantern', {'hanging': 'false', 'waterlogged': 'false'}),
+                 ('minecraft:bookshelf', None), ('minecraft:amethyst_block', None),
+                 ('minecraft:amethyst_cluster', {'facing': 'up', 'waterlogged': 'false'}),
+                 ('minecraft:enchanting_table', None)]
+          ST, MOSS, CRACK, COB, MCOB, PLANK, LAD, CHEST, LANT, SHELF, AMB, AMC, ENCH = range(13)
+          B = {}
+          def put(x, y, z, st, nbt=None):
+              B[(x, y, z)] = (st, nbt)
+          def ring(x, z):
+              return x in (0, 6) or z in (0, 6)
+          for x in range(7):
+              for z in range(7):
+                  for y in (0, 1):
+                      put(x, y, z, [COB, COB, MCOB][(x + z + y) % 3])
+                  put(x, 2, z, [ST, ST, MOSS, ST, CRACK][(x * 3 + z * 5) % 5])
+          windows = set()
+          for y in (5, 6, 10, 11, 15, 16):
+              windows.update([(3, y, 6), (0, y, 3), (3, y, 0)])
+          door = {(3, 3, 0), (3, 4, 0)}
+          for y in range(3, 17):
+              for x in range(7):
+                  for z in range(7):
+                      if ring(x, z) and (x, y, z) not in windows and (x, y, z) not in door:
+                          put(x, y, z, [ST, ST, MOSS, ST, CRACK, ST, MOSS][(x * 5 + y * 3 + z * 7) % 7])
+          for fy in (7, 12):
+              for x in range(1, 6):
+                  for z in range(1, 6):
+                      if (x, z) != (5, 3):
+                          put(x, fy, z, PLANK)
+          for x in range(7):
+              for z in range(7):
+                  put(x, 17, z, ST if (x + z) % 4 else MOSS)
+                  if ring(x, z) and (x + z) % 2 == 0:
+                      put(x, 18, z, ST)
+          put(3, 18, 3, AMB)
+          put(3, 19, 3, AMC)
+          for y in range(3, 17):
+              put(5, y, 3, LAD)
+          for ly in (3, 8, 13):
+              put(1, ly, 1, LANT)
+          for y in (8, 9):
+              for z in (2, 3, 4):
+                  put(1, y, z, SHELF)
+          put(3, 13, 3, ENCH)
+          put(1, 3, 5, CHEST, chest_nbt('hexlite:chests/tower'))
+          put(1, 8, 5, CHEST, chest_nbt('hexlite:chests/tower'))
+          put(1, 13, 5, CHEST, chest_nbt('hexlite:chests/tower_top'))
+          structure(R + 'data/hexlite/structure/tower/tower1.nbt', (7, 20, 7), pal,
+                    [(x, y, z, st, nbt) for (x, y, z), (st, nbt) in sorted(B.items())])
+          print('assets generated')
+          EOF_X
+          cat > gradle.properties <<'EOF_X'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+
+          minecraft_version=1.21.11
+          yarn_mappings=1.21.11+build.6
+          loader_version=0.18.2
+          loom_version=1.14-SNAPSHOT
+          fabric_version=0.140.0+1.21.11
+
+          mod_version=1.0.0
+          maven_group=dev.hexlite
+          archives_base_name=hexlite
+          EOF_X
+          cat > settings.gradle <<'EOF_X'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF_X
+                    mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/BookScreen.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.text.Text;
+          import java.util.ArrayList;
+          import java.util.List;
+          public class BookScreen extends Screen {
+          private record Spread(String title, String[] steps, String text) {}
+          private static final String SELF = "Mind's Reflection";
+          private static final String[] TITLES = {"Книга разрушения", "Книга созидания", "Книга взрывов"};
+          private static final Spread[][] VOLUMES = {
+          {
+          new Spread("Книга разрушения", new String[]{},
+          "Три книги, три заклинания: эта о разрушении, вторая о созидании, третья о взрывах. В каждой три части: 1 основа (какие фигуры нужны), 2 само заклинание, 3 другие фигуры по теме. Рисуйте посохом: зажмите левую кнопку, ведите по точкам, отпустите. Зелёная точка начало, красная конец, угол любой. Мана: осколок аметиста в инвентаре даёт 10."),
+          new Spread("Часть 1. Основа", new String[]{SELF, "One", "Two", "Ten", "Reach"},
+          "Mind's Reflection кладёт в стопку (стек) вас. One, Two и Ten кладут числа 1, 2 и 10. Reach берёт вас и число и даёт точку на таком расстоянии перед глазами. Число 1 это блок прямо перед вами, 10 это далеко."),
+          new Spread("Часть 2. Сломать блок", new String[]{SELF, "One", "Reach", "Break Block"},
+          "Рисуйте по порядку: вы, число 1, Reach и Break Block. Блок перед вами сломается. Хотите дальше, вместо One рисуйте Two или Ten. Цена: 5 маны."),
+          new Spread("Часть 3. Ещё разрушение", new String[]{"Excavate", "Hex Bolt", "Smite", "Chill"},
+          "Excavate вырывает куб 3 на 3 на 3 (25 маны). Hex Bolt бьёт существ возле точки, но не игроков (10). Smite бьёт молнией (12). Chill замедляет существ (6). Всем нужна точка: вы, число, Reach, затем фигура."),
+          },
+          {
+          new Spread("Книга созидания", new String[]{},
+          "Вторая книга: созидание. Три части: 1 основа (позиции и направления), 2 заклинание поставить блок, 3 другие фигуры, что строят и растят. Амулет: возьмите его в левую руку, посох в правую, нарисуйте Inscribe, потом заклинание, потом снова Inscribe, и оно запечатано. ПКМ по амулету выполняет его."),
+          new Spread("Часть 1. Основа", new String[]{SELF, "Compass", "Eye Compass", "Alidade", "Construct Vector", "Deconstruct Vector"},
+          "Compass даёт вашу позицию, Eye Compass позицию глаз, Alidade направление взгляда. Construct Vector собирает точку из трёх чисел, Deconstruct Vector разбирает её обратно."),
+          new Spread("Часть 2. Поставить блок", new String[]{SELF, "One", "Reach", "Place Block"},
+          "Те же шаги, что для разрушения, но в конце Place Block: он ставит булыжник в точке, если там свободно. Цена: 3 маны. Дальше точка, больше число перед Reach."),
+          new Spread("Часть 3. Ещё созидание", new String[]{"Create Water", "Conjure Light", "Ignite", "Plant Tree", "Raise Pillar", "Golem", "Sparkle", "Clear Sky"},
+          "Create Water вода (4 маны), Conjure Light свет (1), Ignite огонь (3), Plant Tree дуб (8), Raise Pillar столб из булыжника (10), Golem железный голем (40), Sparkle искры (1), Clear Sky ясная погода (20, точка не нужна)."),
+          },
+          {
+          new Spread("Книга взрывов", new String[]{},
+          "Третья книга: взрывы. Три части: 1 основа (счёт в стеке), 2 заклинание взорвать, 3 другие полезные фигуры. Гримуар хранит 4 своих заклинания: Shift + ПКМ открывает запись, рисуйте фигуры, выберите ячейку 1-4 и нажмите Save. Обычный ПКМ выполняет ячейку. Pack собирает весь стек в один список, Unpack раскладывает."),
+          new Spread("Часть 1. Основа", new String[]{"Two", "Half", "Duplicate", "Swap", "Discard", "Add", "Subtract", "Multiply", "Divide"},
+          "Add, Subtract, Multiply и Divide берут два верхних числа. Duplicate копирует верхнее, Swap меняет два верхних, Discard выбрасывает. Two и Half кладут 2 и 0,5. Сила взрыва это просто число в стопке."),
+          new Spread("Часть 2. Взорвать", new String[]{SELF, "Two", "Reach", "Two", "Explosion"},
+          "Точка в 2 блоках перед глазами, потом сила 2 и фигура Explosion. Цена 8 маны за единицу силы, здесь 16. Сила от 0,5 до 4. Не стойте рядом."),
+          new Spread("Часть 3. Про запас", new String[]{"Blink", "Mend", "Renew", "Swiftness", "Lift", "Feather", "Cat's Eye", "Leap", "Dawn"},
+          "Blink прыгает на вектор (до 16 блоков). Mend и Renew лечат, Swiftness даёт скорость, Lift левитацию, Feather мягкое падение, Cat's Eye ночное зрение, Leap прыжок. Dawn делает день (30 маны)."),
+          },
+          };
+          private final Spread[] spreads;
+          private final String bookTitle;
+          private int page = 0;
+          public BookScreen(int volume) {
+          super(Text.literal("Spellbook"));
+          int v = Math.max(0, Math.min(2, volume));
+          this.spreads = VOLUMES[v];
+          this.bookTitle = TITLES[v];
+          }
+          @Override
+          public boolean shouldCloseOnEsc() {
+          return false;
+          }
+          @Override
+          protected void init() {
+          addDrawableChild(ButtonWidget.builder(Text.literal("<"), b -> page = Math.max(0, page - 1))
+          .dimensions(width / 2 - 52, height - 24, 30, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal(">"), b -> page = Math.min(spreads.length - 1, page + 1))
+          .dimensions(width / 2 + 22, height - 24, 30, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal("Close"), b -> MinecraftClient.getInstance().setScreen(null))
+          .dimensions(width - 70, height - 24, 62, 20).build());
+          }
+          private List<String> wrap(String text, int maxW) {
+          List<String> lines = new ArrayList<>();
+          StringBuilder cur = new StringBuilder();
+          for (String word : text.split(" ")) {
+          String t = cur.length() == 0 ? word : cur + " " + word;
+          if (textRenderer.getWidth(t) <= maxW) {
+          cur.setLength(0);
+          cur.append(t);
+          } else {
+          if (cur.length() > 0) lines.add(cur.toString());
+          cur.setLength(0);
+          cur.append(word);
+          }
+          }
+          if (cur.length() > 0) lines.add(cur.toString());
+          return lines;
+          }
+          @Override
+          public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+          super.render(ctx, mouseX, mouseY, delta);
+          int bw = Math.min(width - 12, 380);
+          int bh = Math.min(height - 32, 250);
+          int bx = (width - bw) / 2, by = 4;
+          int mid = bx + bw / 2;
+          int top = by + 7, bot = by + bh - 7;
+          int lx = bx + 8, lw = mid - 2 - lx;
+          int rx = mid + 2, rw = bx + bw - 8 - rx;
+          ctx.fill(bx, by, bx + bw, by + bh, 0xFF2B1A3F);
+          Draw.frame(ctx, bx, by, bx + bw, by + bh, 0xFFC9A227);
+          Draw.frame(ctx, bx + 2, by + 2, bx + bw - 2, by + bh - 2, 0xFF7A5A12);
+          ctx.fill(lx, top, lx + lw, bot, 0xFFE8D9B5);
+          ctx.fill(rx, top, rx + rw, bot, 0xFFE8D9B5);
+          ctx.fill(lx + lw - 5, top, lx + lw, bot, 0xFFD6C397);
+          ctx.fill(rx, top, rx + 5, bot, 0xFFD6C397);
+          ctx.fill(mid - 2, by + 1, mid + 2, by + bh - 1, 0xFF1B1028);
+          Draw.corner(ctx, lx + 3, top + 3, 1, 1, 0xFFB08A1E);
+          Draw.corner(ctx, lx + lw - 4, bot - 4, -1, -1, 0xFFB08A1E);
+          Draw.corner(ctx, rx + rw - 4, top + 3, -1, 1, 0xFFB08A1E);
+          Draw.corner(ctx, rx + 3, bot - 4, 1, -1, 0xFFB08A1E);
+          Spread s = spreads[page];
+          int ink = 0xFF5B2A86, text = 0xFF3B2A1E, soft = 0xFF8A6D3B;
+          if (page == 0) {
+          Draw.emblem(ctx, lx + lw / 2, top + 66, 34, ink);
+          Draw.emblem(ctx, lx + lw / 2, top + 66, 18, 0xFFB08A1E);
+          String t = bookTitle;
+          ctx.drawTextWithShadow(textRenderer, t, lx + (lw - textRenderer.getWidth(t)) / 2, top + 116, ink);
+          String sub = "Hex Lite";
+          ctx.drawTextWithShadow(textRenderer, sub, lx + (lw - textRenderer.getWidth(sub)) / 2, top + 130, soft);
+          } else {
+          ctx.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(s.title(), lw - 24), lx + 12, top + 8, ink);
+          ctx.fill(lx + 12, top + 20, lx + lw - 14, top + 21, 0xFFB08A1E);
+          int cell = 40;
+          int cols = Math.max(1, (lw - 16) / cell);
+          int y0 = top + 26;
+          for (int i = 0; i < s.steps().length; i++) {
+          String name = s.steps()[i];
+          String sig = Patterns.sigOf(name);
+          int cx = lx + 10 + (i % cols) * cell + cell / 2;
+          int cy = y0 + (i / cols) * 46 + 16;
+          Draw.mini(ctx, sig, cx, cy, 5, ink, 0xFF2E8B57, 0xFFB5442A);
+          ctx.drawTextWithShadow(textRenderer, String.valueOf(i + 1), cx - cell / 2 + 2, cy - 14, soft);
+          String shown = textRenderer.trimToWidth(name, cell - 2);
+          ctx.drawTextWithShadow(textRenderer, shown, cx - textRenderer.getWidth(shown) / 2, cy + 14, text);
+          }
+          }
+          String heading = page == 0 ? "Как читать" : "Как это работает";
+          ctx.drawTextWithShadow(textRenderer, heading, rx + 12, top + 8, ink);
+          ctx.fill(rx + 10, top + 20, rx + rw - 12, top + 21, 0xFFB08A1E);
+          int ty = top + 27;
+          for (String line : wrap(s.text(), rw - 24)) {
+          if (ty > bot - 14) break;
+          ctx.drawTextWithShadow(textRenderer, line, rx + 12, ty, text);
+          ty += 10;
+          }
+          ctx.drawTextWithShadow(textRenderer, String.valueOf(page * 2 + 1), lx + lw / 2 - 3, bot - 11, soft);
+          ctx.drawTextWithShadow(textRenderer, String.valueOf(page * 2 + 2), rx + rw / 2 - 3, bot - 11, soft);
+          }
+          }
+          EOF_X
+          mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/CastScreen.java <<'EOF_X'
+          package dev.hexlite;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.text.Text;
+          import org.lwjgl.glfw.GLFW;
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+          public class CastScreen extends Screen {
+          protected static final int PANEL_W = 124;
+          private static final int R = 4;
+          private static final int ENTRY_H = 26;
+          private static final int[][] DIRS = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}};
+          private static final String[] TURN = {"w", "e", "d", "s", "a", "q"};
+          private double size = 24;
+          private int page = 0;
+          private int perPage = 6;
+          private final List<int[]> path = new ArrayList<>();
+          private final Set<Long> usedEdges = new HashSet<>();
+          private boolean drawing = false;
+          private double lastMx, lastMy;
+          private boolean haveLast = false;
+          public CastScreen() {
+          super(Text.literal("Staff"));
+          }
+          protected int reserve() {
+          return 0;
+          }
+          protected boolean showFooter() {
+          return true;
+          }
+          protected void emit(String sig) {
+          if (ClientPlayNetworking.canSend(CastPayload.ID)) {
+          ClientPlayNetworking.send(new CastPayload(false, sig));
+          }
+          }
+          @Override
+          public boolean shouldPause() {
+          return false;
+          }
+          @Override
+          public boolean shouldCloseOnEsc() {
+          return false;
+          }
+          @Override
+          protected void init() {
+          size = Math.max(10, Math.min(24, Math.min((height - 70 - reserve()) / 7.6, (width - PANEL_W - 24) / 8.6)));
+          perPage = Math.max(3, (height - 60) / ENTRY_H);
+          addDrawableChild(ButtonWidget.builder(Text.literal("<"),
+          b -> page = Math.max(0, page - 1)).dimensions(4, height - 26, 28, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal(">"),
+          b -> page = Math.min(Math.max(0, (Patterns.BY_SIG.size() - 1) / perPage), page + 1))
+          .dimensions(PANEL_W - 32, height - 26, 28, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal("Close"),
+          b -> MinecraftClient.getInstance().setScreen(null)).dimensions(width - 88, 8, 80, 20).build());
+          }
+          @Override
+          public void removed() {
+          if (ClientPlayNetworking.canSend(CastPayload.ID)) {
+          ClientPlayNetworking.send(new CastPayload(true, ""));
+          }
+          }
+          private double px(int q, int r) {
+          return (width + PANEL_W) / 2.0 + size * (q + r / 2.0);
+          }
+          private double py(int q, int r) {
+          return (height - reserve()) / 2.0 + 6 + size * (Math.sqrt(3) / 2.0 * r);
+          }
+          private static boolean inGrid(int q, int r) {
+          return Math.abs(q) <= R && Math.abs(r) <= R && Math.abs(q + r) <= R;
+          }
+          private static int dirIndex(int[] a, int[] b) {
+          for (int i = 0; i < 6; i++) {
+          if (a[0] + DIRS[i][0] == b[0] && a[1] + DIRS[i][1] == b[1]) return i;
+          }
+          return -1;
+          }
+          private static long edgeKey(int[] a, int[] b) {
+          long k1 = ((long) (a[0] + 16) << 8) | (a[1] + 16);
+          long k2 = ((long) (b[0] + 16) << 8) | (b[1] + 16);
+          long lo = Math.min(k1, k2), hi = Math.max(k1, k2);
+          return (lo << 16) | hi;
+          }
+          private int[] nearestPoint(double mx, double my) {
+          int[] best = null;
+          double bestD = size * 0.38;
+          for (int q = -R; q <= R; q++) {
+          for (int r = -R; r <= R; r++) {
+          if (!inGrid(q, r)) continue;
+          double d = Math.hypot(mx - px(q, r), my - py(q, r));
+          if (d < bestD) {
+          bestD = d;
+          best = new int[]{q, r};
+          }
+          }
+          }
+          return best;
+          }
+          private void feed(double mx, double my) {
+          int[] p = nearestPoint(mx, my);
+          if (p == null) return;
+          if (path.isEmpty()) {
+          path.add(p);
+          return;
+          }
+          int[] last = path.get(path.size() - 1);
+          if (last[0] == p[0] && last[1] == p[1]) return;
+          if (dirIndex(last, p) < 0) return;
+          long key = edgeKey(last, p);
+          if (usedEdges.contains(key)) return;
+          usedEdges.add(key);
+          path.add(p);
+          }
+          private String signature() {
+          StringBuilder sb = new StringBuilder();
+          int prev = -1;
+          for (int i = 1; i < path.size(); i++) {
+          int d = dirIndex(path.get(i - 1), path.get(i));
+          if (prev >= 0) sb.append(TURN[((d - prev) % 6 + 6) % 6]);
+          prev = d;
+          }
+          return sb.toString();
+          }
+          @Override
+          public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+          super.render(ctx, mouseX, mouseY, delta);
+          long handle = MinecraftClient.getInstance().getWindow().getHandle();
+          boolean down = GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
+          if (!haveLast) {
+          lastMx = mouseX;
+          lastMy = mouseY;
+          haveLast = true;
+          }
+          if (down) {
+          if (!drawing) {
+          drawing = true;
+          path.clear();
+          usedEdges.clear();
+          }
+          double dist = Math.hypot(mouseX - lastMx, mouseY - lastMy);
+          int steps = Math.max(1, (int) (dist / 3));
+          for (int i = 1; i <= steps; i++) {
+          double t = (double) i / steps;
+          feed(lastMx + (mouseX - lastMx) * t, lastMy + (mouseY - lastMy) * t);
+          }
+          } else if (drawing) {
+          drawing = false;
+          if (path.size() >= 2) {
+          emit(signature());
+          }
+          path.clear();
+          usedEdges.clear();
+          }
+          lastMx = mouseX;
+          lastMy = mouseY;
+          for (int q = -R; q <= R; q++) {
+          for (int r = -R; r <= R; r++) {
+          if (!inGrid(q, r)) continue;
+          int x = (int) Math.round(px(q, r)), y = (int) Math.round(py(q, r));
+          ctx.fill(x - 2, y - 2, x + 2, y + 2, 0xFF8A8AA8);
+          }
+          }
+          for (int i = 1; i < path.size(); i++) {
+          int[] a = path.get(i - 1), b = path.get(i);
+          Draw.line(ctx, px(a[0], a[1]), py(a[0], a[1]), px(b[0], b[1]), py(b[0], b[1]), 0xFFC77DFF);
+          }
+          if (drawing && !path.isEmpty()) {
+          int[] l = path.get(path.size() - 1);
+          Draw.line(ctx, px(l[0], l[1]), py(l[0], l[1]), mouseX, mouseY, 0x88C77DFF);
+          }
+          String sig = signature();
+          String match = path.size() >= 2 ? Patterns.name(sig) : null;
+          ctx.fill(0, 0, PANEL_W, height, 0xAA000000);
+          ctx.drawTextWithShadow(textRenderer, "Patterns", 6, 6, 0xFFFFFFFF);
+          List<Patterns.Entry> all = new ArrayList<>(Patterns.BY_SIG.values());
+          int maxPage = Math.max(0, (all.size() - 1) / perPage);
+          if (page > maxPage) page = maxPage;
+          for (int i = 0; i < perPage; i++) {
+          int idx = page * perPage + i;
+          if (idx >= all.size()) break;
+          Patterns.Entry e = all.get(idx);
+          int top = 20 + i * ENTRY_H;
+          if (path.size() >= 2 && e.sig().equals(sig)) {
+          ctx.fill(2, top - 2, PANEL_W - 2, top + ENTRY_H - 4, 0x66C77DFF);
+          }
+          Draw.mini(ctx, e.sig(), 30, top + 10, 6);
+          ctx.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(e.name(), PANEL_W - 62), 58, top + 6, 0xFFE0E0F0);
+          }
+          ctx.drawTextWithShadow(textRenderer, (page + 1) + "/" + (maxPage + 1), PANEL_W / 2 - 8, height - 20, 0xFFAAAAAA);
+          ctx.drawTextWithShadow(textRenderer, "Hold LMB, drag through the dots, release", PANEL_W + 8, 8, 0xFFFFFFFF);
+          if (path.size() >= 2) {
+          ctx.drawTextWithShadow(textRenderer, match != null ? match : "???", PANEL_W + 8, 20, 0xFFFFD27F);
+          }
+          if (showFooter()) {
+          ctx.drawTextWithShadow(textRenderer, "green = start, red = end", PANEL_W + 8, height - 14, 0xFFAAAAAA);
+          }
+          }
+          }
+          EOF_X
+                    mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/Draw.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.client.gui.DrawContext;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Set;
+          final class Draw {
+          private static final int[][] DIRS = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}};
+          private static final Map<String, double[][]> CACHE = new HashMap<>();
+          private Draw() {}
+          static void line(DrawContext ctx, double x1, double y1, double x2, double y2, int color) {
+          double len = Math.hypot(x2 - x1, y2 - y1);
+          int steps = Math.max(1, (int) (len / 1.5));
+          for (int i = 0; i <= steps; i++) {
+          double t = (double) i / steps;
+          int x = (int) Math.round(x1 + (x2 - x1) * t);
+          int y = (int) Math.round(y1 + (y2 - y1) * t);
+          ctx.fill(x - 1, y - 1, x + 1, y + 1, color);
+          }
+          }
+          static void frame(DrawContext ctx, int x1, int y1, int x2, int y2, int color) {
+          ctx.fill(x1, y1, x2, y1 + 1, color);
+          ctx.fill(x1, y2 - 1, x2, y2, color);
+          ctx.fill(x1, y1, x1 + 1, y2, color);
+          ctx.fill(x2 - 1, y1, x2, y2, color);
+          }
+          static void corner(DrawContext ctx, int x, int y, int dx, int dy, int color) {
+          int ex = x + dx * 12, ey = y + dy * 12;
+          ctx.fill(Math.min(x, ex), y, Math.max(x, ex) + 1, y + 1, color);
+          ctx.fill(x, Math.min(y, ey), x + 1, Math.max(y, ey) + 1, color);
+          int px = x + dx * 4, py = y + dy * 4;
+          ctx.fill(px, py, px + 2, py + 2, color);
+          }
+          static void emblem(DrawContext ctx, int cx, int cy, double r, int color) {
+          double[] ax = new double[6], ay = new double[6];
+          for (int i = 0; i < 6; i++) {
+          double a = Math.toRadians(60 * i - 90);
+          ax[i] = cx + r * Math.cos(a);
+          ay[i] = cy + r * Math.sin(a);
+          }
+          for (int i = 0; i < 6; i++) {
+          line(ctx, ax[i], ay[i], ax[(i + 1) % 6], ay[(i + 1) % 6], color);
+          line(ctx, ax[i], ay[i], ax[(i + 2) % 6], ay[(i + 2) % 6], color);
+          }
+          ctx.fill(cx - 2, cy - 2, cx + 2, cy + 2, color);
+          }
+          static void mini(DrawContext ctx, String sig, int cx, int cy, double s) {
+          mini(ctx, sig, cx, cy, s, 0xFFC77DFF, 0xFF1D9E75, 0xFFD85A30);
+          }
+          static void mini(DrawContext ctx, String sig, int cx, int cy, double s, int lineColor, int startColor, int endColor) {
+          double[][] pts = CACHE.computeIfAbsent(sig, Draw::points);
+          for (int i = 1; i < pts.length; i++) {
+          line(ctx, cx + pts[i - 1][0] * s, cy + pts[i - 1][1] * s, cx + pts[i][0] * s, cy + pts[i][1] * s, lineColor);
+          }
+          int sx = (int) Math.round(cx + pts[0][0] * s), sy = (int) Math.round(cy + pts[0][1] * s);
+          int ex = (int) Math.round(cx + pts[pts.length - 1][0] * s), ey = (int) Math.round(cy + pts[pts.length - 1][1] * s);
+          ctx.fill(sx - 2, sy - 2, sx + 2, sy + 2, startColor);
+          ctx.fill(ex - 1, ey - 1, ex + 1, ey + 1, endColor);
+          }
+          private static long edgeKey(int[] a, int[] b) {
+          long k1 = ((long) (a[0] + 16) << 8) | (a[1] + 16);
+          long k2 = ((long) (b[0] + 16) << 8) | (b[1] + 16);
+          long lo = Math.min(k1, k2), hi = Math.max(k1, k2);
+          return (lo << 16) | hi;
+          }
+          private static double[][] points(String sig) {
+          for (int start = 0; start < 6; start++) {
+          List<int[]> pts = new ArrayList<>();
+          Set<Long> used = new HashSet<>();
+          int[] cur = {0, 0};
+          pts.add(cur);
+          int d = start;
+          boolean ok = true;
+          for (int i = 0; i <= sig.length(); i++) {
+          if (i > 0) {
+          char ch = sig.charAt(i - 1);
+          int off = ch == 'e' ? 1 : ch == 'd' ? 2 : ch == 'a' ? 4 : ch == 'q' ? 5 : 0;
+          d = (d + off) % 6;
+          }
+          int[] nxt = {cur[0] + DIRS[d][0], cur[1] + DIRS[d][1]};
+          if (!used.add(edgeKey(cur, nxt))) {
+          ok = false;
+          break;
+          }
+          pts.add(nxt);
+          cur = nxt;
+          }
+          if (!ok) continue;
+          double[][] out = new double[pts.size()][2];
+          double minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+          for (int i = 0; i < out.length; i++) {
+          int[] p = pts.get(i);
+          double x = p[0] + p[1] / 2.0, y = p[1] * Math.sqrt(3) / 2.0;
+          out[i][0] = x;
+          out[i][1] = y;
+          minx = Math.min(minx, x);
+          maxx = Math.max(maxx, x);
+          miny = Math.min(miny, y);
+          maxy = Math.max(maxy, y);
+          }
+          double cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+          for (double[] o : out) {
+          o[0] -= cx;
+          o[1] -= cy;
+          }
+          return out;
+          }
+          return new double[][]{{0, 0}};
+          }
+          }
+          EOF_X
+          mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/GrimoireScreen.java <<'EOF_X'
+          package dev.hexlite;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.text.Text;
+          import java.util.ArrayList;
+          import java.util.List;
+          public class GrimoireScreen extends CastScreen {
+          private final List<String> draft = new ArrayList<>();
+          private String data;
+          private int selected;
+          private String note = "";
+          public GrimoireScreen(String data) {
+          this.data = data == null ? "" : data;
+          this.selected = GrimoireData.selected(this.data);
+          loadDraft();
+          }
+          @Override
+          protected int reserve() {
+          return 78;
+          }
+          @Override
+          protected boolean showFooter() {
+          return false;
+          }
+          private void loadDraft() {
+          draft.clear();
+          draft.addAll(GrimoireData.decode(GrimoireData.slot(data, selected)));
+          }
+          private void send(int action, int slot, String payload) {
+          if (ClientPlayNetworking.canSend(GrimoirePayload.ID)) {
+          ClientPlayNetworking.send(new GrimoirePayload(action, slot, payload));
+          }
+          }
+          @Override
+          protected void emit(String sig) {
+          if (!Patterns.BY_SIG.containsKey(sig) || sig.equals("wwe")) {
+          note = "unknown figure";
+          return;
+          }
+          if (draft.size() >= 64) {
+          note = "spell is full (64)";
+          return;
+          }
+          draft.add(sig);
+          note = Patterns.name(sig);
+          }
+          @Override
+          protected void init() {
+          super.init();
+          int x0 = PANEL_W + 8;
+          for (int i = 0; i < GrimoireData.SLOTS; i++) {
+          final int slot = i;
+          addDrawableChild(ButtonWidget.builder(Text.literal(String.valueOf(i + 1)), b -> {
+          selected = slot;
+          data = GrimoireData.withSelected(data, slot);
+          send(0, slot, "");
+          loadDraft();
+          note = "slot " + (slot + 1);
+          }).dimensions(x0 + i * 24, height - 48, 22, 18).build());
+          }
+          addDrawableChild(ButtonWidget.builder(Text.literal("Save"), b -> {
+          String enc = GrimoireData.encode(draft);
+          data = GrimoireData.withSlot(data, selected, enc);
+          send(1, selected, enc);
+          note = "saved";
+          }).dimensions(x0, height - 26, 52, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal("Undo"), b -> {
+          if (!draft.isEmpty()) draft.remove(draft.size() - 1);
+          }).dimensions(x0 + 56, height - 26, 44, 20).build());
+          addDrawableChild(ButtonWidget.builder(Text.literal("Clear"), b -> {
+          draft.clear();
+          note = "cleared";
+          }).dimensions(x0 + 104, height - 26, 48, 20).build());
+          }
+          @Override
+          public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+          super.render(ctx, mouseX, mouseY, delta);
+          int x0 = PANEL_W + 8;
+          ctx.drawTextWithShadow(textRenderer, "Slot " + (selected + 1) + ": " + draft.size() + " figures  " + note,
+          x0, height - 88, 0xFFFFD27F);
+          int cells = Math.max(1, (width - x0 - 8) / 22);
+          int start = Math.max(0, draft.size() - cells);
+          for (int i = start; i < draft.size(); i++) {
+          Draw.mini(ctx, draft.get(i), x0 + (i - start) * 22 + 11, height - 66, 3.5);
+          }
+          int sx = x0 + selected * 24;
+          Draw.frame(ctx, sx - 1, height - 49, sx + 23, height - 29, 0xFFFFD27F);
+          }
+          }
+          EOF_X
+          mkdir -p src/client/java/dev/hexlite
+          cat > src/client/java/dev/hexlite/HexLiteClient.java <<'EOF_X'
+          package dev.hexlite;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.minecraft.client.MinecraftClient;
+          public class HexLiteClient implements ClientModInitializer {
+          @Override
+          public void onInitializeClient() {
+          StaffItem.clientOpenScreen = () -> MinecraftClient.getInstance().setScreen(new CastScreen());
+          SpellbookItem.clientOpen = v -> MinecraftClient.getInstance().setScreen(new BookScreen(v));
+          GrimoireItem.clientOpen = data -> MinecraftClient.getInstance().setScreen(new GrimoireScreen(data));
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/AmuletItem.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.Item;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.world.World;
+          public class AmuletItem extends Item {
+          public AmuletItem(Settings settings) {
+          super(settings);
+          }
+          @Override
+          public ActionResult use(World world, PlayerEntity user, Hand hand) {
+          if (!world.isClient() && user instanceof ServerPlayerEntity sp) {
+          Cast.castSealed(sp, user.getStackInHand(hand).get(HexLite.SPELL));
+          }
+          return ActionResult.SUCCESS;
+          }
+          }
+          EOF_X
+                    mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/Cast.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.entity.player.PlayerInventory;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.item.Items;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.server.world.ServerWorld;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Formatting;
+          import java.util.ArrayDeque;
+          import java.util.ArrayList;
+          import java.util.Deque;
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.UUID;
+          public final class Cast {
+          public static final double AMBIT = 32.0;
+          public static final double MEDIA_PER_SHARD = 10.0;
+          private static final int MAX_STACK = 64;
+          private static final Map<UUID, Deque<Object>> STACKS = new HashMap<>();
+          private static final Map<UUID, Double> MEDIA = new HashMap<>();
+          private static final Map<UUID, List<String>> RECORDING = new HashMap<>();
+          public static MinecraftServer SERVER;
+          private static final String INSCRIBE = "wwe";
+          public record Vec(double x, double y, double z) {
+          public Vec add(Vec o) { return new Vec(x + o.x, y + o.y, z + o.z); }
+          public Vec sub(Vec o) { return new Vec(x - o.x, y - o.y, z - o.z); }
+          public Vec mul(double k) { return new Vec(x * k, y * k, z * k); }
+          public double len() { return Math.sqrt(x * x + y * y + z * z); }
+          }
+          public record Ent(UUID id) {}
+          public static final class Mishap extends Exception {
+          public Mishap(String msg) { super(msg, null, false, false); }
+          }
+          public static final class Ctx {
+          public final MinecraftServer server;
+          public final ServerPlayerEntity player;
+          public final Deque<Object> stack;
+          Ctx(MinecraftServer server, ServerPlayerEntity player, Deque<Object> stack) {
+          this.server = server;
+          this.player = player;
+          this.stack = stack;
+          }
+          public Object pop() throws Mishap {
+          if (stack.isEmpty()) throw new Mishap("Not enough iotas on the stack");
+          return stack.pop();
+          }
+          public void push(Object o) throws Mishap {
+          if (stack.size() >= MAX_STACK) throw new Mishap("Stack overflow");
+          stack.push(o);
+          }
+          public double popNum() throws Mishap {
+          Object o = pop();
+          if (o instanceof Double d) return d;
+          throw new Mishap("Expected a number, got " + describe(o));
+          }
+          public Vec popVec() throws Mishap {
+          Object o = pop();
+          if (o instanceof Vec v) return v;
+          throw new Mishap("Expected a vector, got " + describe(o));
+          }
+          public UUID popEnt() throws Mishap {
+          Object o = pop();
+          if (o instanceof Ent e) return e.id();
+          throw new Mishap("Expected an entity, got " + describe(o));
+          }
+          public Entity find(UUID id) throws Mishap {
+          for (ServerWorld w : server.getWorlds()) {
+          Entity e = w.getEntity(id);
+          if (e != null) return e;
+          }
+          throw new Mishap("Entity not found");
+          }
+          public void checkRange(Vec v) throws Mishap {
+          Vec me = new Vec(player.getX(), player.getY(), player.getZ());
+          if (v.sub(me).len() > AMBIT) throw new Mishap("Target is out of range (" + (int) AMBIT + " blocks)");
+          }
+          public void spend(double cost) throws Mishap {
+          double media = MEDIA.getOrDefault(player.getUuid(), 0.0);
+          while (media < cost) {
+          if (!consumeShard(player)) {
+          MEDIA.put(player.getUuid(), media);
+          throw new Mishap("Not enough media (need " + fmt(cost) + ", have " + fmt(media) + ")");
+          }
+          media += MEDIA_PER_SHARD;
+          }
+          MEDIA.put(player.getUuid(), media - cost);
+          }
+          public void at(String command) {
+          run(server, "execute as " + player.getUuid() + " at @s run " + command);
+          }
+          public void raw(String command) {
+          run(server, command);
+          }
+          }
+          private Cast() {}
+          public static void forget(UUID id) {
+          STACKS.remove(id);
+          MEDIA.remove(id);
+          RECORDING.remove(id);
+          }
+          public static void handle(MinecraftServer server, ServerPlayerEntity player, CastPayload payload) {
+          UUID id = player.getUuid();
+          if (payload.reset()) {
+          STACKS.remove(id);
+          RECORDING.remove(id);
+          return;
+          }
+          String sig = payload.sig();
+          if (sig.length() > 16 || !sig.matches("[weadq]*")) return;
+          if (!player.getMainHandStack().isOf(HexLite.STAFF) && !player.getOffHandStack().isOf(HexLite.STAFF)) return;
+          if (sig.equals(INSCRIBE)) {
+          toggleRecording(player);
+          return;
+          }
+          List<String> rec = RECORDING.get(id);
+          if (rec != null) {
+          if (!Patterns.BY_SIG.containsKey(sig)) {
+          player.sendMessage(Text.literal("Unknown pattern, not recorded").formatted(Formatting.RED), true);
+          return;
+          }
+          rec.add(sig);
+          player.sendMessage(Text.literal("Recorded: " + Patterns.name(sig) + " (" + rec.size() + ")").formatted(Formatting.AQUA), true);
+          return;
+          }
+          Patterns.Entry entry = Patterns.BY_SIG.get(sig);
+          Deque<Object> stack = STACKS.computeIfAbsent(id, k -> new ArrayDeque<>());
+          if (entry == null) {
+          stack.clear();
+          player.sendMessage(Text.literal("Unknown pattern - the hex fizzles").formatted(Formatting.RED), true);
+          return;
+          }
+          try {
+          entry.action().run(new Ctx(server, player, stack));
+          player.sendMessage(Text.literal(entry.name() + "  " + stackString(stack) + "  media "
+          + fmt(MEDIA.getOrDefault(id, 0.0))).formatted(Formatting.LIGHT_PURPLE), true);
+          } catch (Mishap m) {
+          stack.clear();
+          player.sendMessage(Text.literal("Mishap: " + m.getMessage()).formatted(Formatting.RED), true);
+          }
+          }
+          private static void toggleRecording(ServerPlayerEntity player) {
+          UUID id = player.getUuid();
+          List<String> rec = RECORDING.get(id);
+          if (rec == null) {
+          RECORDING.put(id, new ArrayList<>());
+          player.sendMessage(Text.literal("Sealing: draw the spell, then draw Inscribe again").formatted(Formatting.AQUA), true);
+          return;
+          }
+          RECORDING.remove(id);
+          ItemStack amulet = player.getMainHandStack().isOf(HexLite.AMULET) ? player.getMainHandStack()
+          : player.getOffHandStack().isOf(HexLite.AMULET) ? player.getOffHandStack() : null;
+          if (amulet == null) {
+          player.sendMessage(Text.literal("Hold an Amulet in your other hand to seal").formatted(Formatting.RED), true);
+          return;
+          }
+          if (rec.isEmpty()) {
+          player.sendMessage(Text.literal("Nothing was recorded").formatted(Formatting.RED), true);
+          return;
+          }
+          StringBuilder sb = new StringBuilder();
+          for (String s : rec) {
+          if (sb.length() > 0) sb.append(',');
+          sb.append(s.isEmpty() ? "_" : s);
+          }
+          amulet.set(HexLite.SPELL, sb.toString());
+          player.sendMessage(Text.literal("Sealed " + rec.size() + " patterns into the amulet").formatted(Formatting.LIGHT_PURPLE), true);
+          }
+          public static void castSealed(ServerPlayerEntity player, String data) {
+          if (SERVER == null) return;
+          if (data == null || data.isEmpty()) {
+          player.sendMessage(Text.literal("The amulet is empty").formatted(Formatting.GRAY), true);
+          return;
+          }
+          Deque<Object> stack = new ArrayDeque<>();
+          try {
+          for (String raw : data.split(",")) {
+          String sig = raw.equals("_") ? "" : raw;
+          Patterns.Entry e = Patterns.BY_SIG.get(sig);
+          if (e == null) throw new Mishap("Unknown pattern in the amulet");
+          e.action().run(new Ctx(SERVER, player, stack));
+          }
+          player.sendMessage(Text.literal("Amulet cast").formatted(Formatting.LIGHT_PURPLE), true);
+          } catch (Mishap m) {
+          player.sendMessage(Text.literal("Mishap: " + m.getMessage()).formatted(Formatting.RED), true);
+          }
+          }
+          public static void castGrimoire(ServerPlayerEntity player, ItemStack stack) {
+          String data = stack.getOrDefault(HexLite.GRIMOIRE_DATA, "");
+          int sel = GrimoireData.selected(data);
+          String slot = GrimoireData.slot(data, sel);
+          if (slot.isEmpty()) {
+          player.sendMessage(Text.literal("Slot " + (sel + 1) + " is empty. Sneak + right-click to write a spell").formatted(Formatting.GRAY), true);
+          return;
+          }
+          castSealed(player, slot);
+          }
+          public static void handleGrimoire(ServerPlayerEntity player, GrimoirePayload p) {
+          ItemStack stack = player.getMainHandStack().isOf(HexLite.GRIMOIRE) ? player.getMainHandStack()
+          : player.getOffHandStack().isOf(HexLite.GRIMOIRE) ? player.getOffHandStack() : null;
+          if (stack == null) return;
+          int slot = p.slot();
+          if (slot < 0 || slot >= GrimoireData.SLOTS) return;
+          String data = stack.getOrDefault(HexLite.GRIMOIRE_DATA, "");
+          switch (p.action()) {
+          case 0 -> data = GrimoireData.withSelected(data, slot);
+          case 1 -> {
+          if (!validSlot(p.data())) {
+          player.sendMessage(Text.literal("That spell cannot be saved").formatted(Formatting.RED), true);
+          return;
+          }
+          data = GrimoireData.withSlot(data, slot, p.data());
+          player.sendMessage(Text.literal("Saved to slot " + (slot + 1)).formatted(Formatting.LIGHT_PURPLE), true);
+          }
+          case 2 -> data = GrimoireData.withSlot(data, slot, "");
+          default -> {
+          return;
+          }
+          }
+          stack.set(HexLite.GRIMOIRE_DATA, data);
+          }
+          private static boolean validSlot(String s) {
+          if (s.length() > 2000) return false;
+          List<String> sigs = GrimoireData.decode(s);
+          if (sigs.size() > 64) return false;
+          for (String sig : sigs) {
+          if (!Patterns.BY_SIG.containsKey(sig) || sig.equals(INSCRIBE)) return false;
+          }
+          return true;
+          }
+          private static boolean consumeShard(ServerPlayerEntity player) {
+          PlayerInventory inv = player.getInventory();
+          for (int i = 0; i < inv.size(); i++) {
+          ItemStack st = inv.getStack(i);
+          if (st.isOf(Items.AMETHYST_SHARD)) {
+          st.decrement(1);
+          return true;
+          }
+          }
+          return false;
+          }
+          private static void run(MinecraftServer server, String cmd) {
+          try {
+          server.getCommandManager().getDispatcher().execute(cmd, server.getCommandSource().withSilent());
+          } catch (Exception ignored) {
+          }
+          }
+          public static String fmt(double d) {
+          if (d == Math.rint(d) && Math.abs(d) < 1e9) return Long.toString((long) d);
+          return String.format(Locale.ROOT, "%.2f", d);
+          }
+          public static String num3(double d) {
+          return String.format(Locale.ROOT, "%.3f", d);
+          }
+          private static String describe(Object o) {
+          if (o instanceof List<?>) return "a list";
+          if (o instanceof Double) return "a number";
+          if (o instanceof Vec) return "a vector";
+          if (o instanceof Ent) return "an entity";
+          return "something odd";
+          }
+          private static String stackString(Deque<Object> stack) {
+          StringBuilder sb = new StringBuilder("[");
+          Object[] arr = stack.toArray();
+          for (int i = arr.length - 1; i >= 0; i--) {
+          Object o = arr[i];
+          if (o instanceof Double d) sb.append(fmt(d));
+          else if (o instanceof Vec v) sb.append('(').append(fmt(v.x())).append(',').append(fmt(v.y())).append(',').append(fmt(v.z())).append(')');
+          else if (o instanceof List<?> l) sb.append("List(").append(l.size()).append(')');
+          else sb.append("Entity");
+          if (i > 0) sb.append(", ");
+          }
+          return sb.append(']').toString();
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/CastPayload.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.network.RegistryByteBuf;
+          import net.minecraft.network.codec.PacketCodec;
+          import net.minecraft.network.codec.PacketCodecs;
+          import net.minecraft.network.packet.CustomPayload;
+          import net.minecraft.util.Identifier;
+          public record CastPayload(boolean reset, String sig) implements CustomPayload {
+          public static final CustomPayload.Id<CastPayload> ID =
+          new CustomPayload.Id<>(Identifier.of(HexLite.MOD_ID, "cast"));
+          public static final PacketCodec<RegistryByteBuf, CastPayload> CODEC = PacketCodec.tuple(
+          PacketCodecs.BOOLEAN, CastPayload::reset,
+          PacketCodecs.STRING, CastPayload::sig,
+          CastPayload::new);
+          @Override
+          public CustomPayload.Id<? extends CustomPayload> getId() {
+          return ID;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/GrimoireData.java <<'EOF_X'
+          package dev.hexlite;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.List;
+          public final class GrimoireData {
+          public static final int SLOTS = 4;
+          private GrimoireData() {}
+          public static int selected(String data) {
+          int i = data.indexOf('#');
+          if (i < 0) return 0;
+          try {
+          int v = Integer.parseInt(data.substring(0, i));
+          return Math.max(0, Math.min(SLOTS - 1, v));
+          } catch (NumberFormatException e) {
+          return 0;
+          }
+          }
+          private static String[] slots(String data) {
+          int i = data.indexOf('#');
+          String body = i < 0 ? data : data.substring(i + 1);
+          String[] parts = body.split("\\|", -1);
+          String[] out = new String[SLOTS];
+          Arrays.fill(out, "");
+          for (int k = 0; k < Math.min(parts.length, SLOTS); k++) out[k] = parts[k];
+          return out;
+          }
+          private static String build(int selected, String[] slots) {
+          return selected + "#" + String.join("|", slots);
+          }
+          public static String slot(String data, int index) {
+          return slots(data)[index];
+          }
+          public static String withSelected(String data, int selected) {
+          return build(selected, slots(data));
+          }
+          public static String withSlot(String data, int index, String value) {
+          String[] s = slots(data);
+          s[index] = value;
+          return build(selected(data), s);
+          }
+          public static List<String> decode(String slot) {
+          List<String> out = new ArrayList<>();
+          if (slot.isEmpty()) return out;
+          for (String raw : slot.split(",", -1)) {
+          out.add(raw.equals("_") ? "" : raw);
+          }
+          return out;
+          }
+          public static String encode(List<String> sigs) {
+          StringBuilder sb = new StringBuilder();
+          for (String s : sigs) {
+          if (sb.length() > 0) sb.append(',');
+          sb.append(s.isEmpty() ? "_" : s);
+          }
+          return sb.toString();
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/GrimoireItem.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.world.World;
+          public class GrimoireItem extends Item {
+          public static java.util.function.Consumer<String> clientOpen = d -> {};
+          public GrimoireItem(Settings settings) {
+          super(settings);
+          }
+          @Override
+          public ActionResult use(World world, PlayerEntity user, Hand hand) {
+          ItemStack stack = user.getStackInHand(hand);
+          if (world.isClient()) {
+          if (user.isSneaking()) {
+          clientOpen.accept(stack.getOrDefault(HexLite.GRIMOIRE_DATA, ""));
+          }
+          return ActionResult.SUCCESS;
+          }
+          if (!user.isSneaking() && user instanceof ServerPlayerEntity sp) {
+          Cast.castGrimoire(sp, stack);
+          }
+          return ActionResult.SUCCESS;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/GrimoirePayload.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.network.RegistryByteBuf;
+          import net.minecraft.network.codec.PacketCodec;
+          import net.minecraft.network.codec.PacketCodecs;
+          import net.minecraft.network.packet.CustomPayload;
+          import net.minecraft.util.Identifier;
+          public record GrimoirePayload(int action, int slot, String data) implements CustomPayload {
+          public static final CustomPayload.Id<GrimoirePayload> ID =
+          new CustomPayload.Id<>(Identifier.of(HexLite.MOD_ID, "grimoire"));
+          public static final PacketCodec<RegistryByteBuf, GrimoirePayload> CODEC = PacketCodec.tuple(
+          PacketCodecs.VAR_INT, GrimoirePayload::action,
+          PacketCodecs.VAR_INT, GrimoirePayload::slot,
+          PacketCodecs.STRING, GrimoirePayload::data,
+          GrimoirePayload::new);
+          @Override
+          public CustomPayload.Id<? extends CustomPayload> getId() {
+          return ID;
+          }
+          }
+          EOF_X
+                    mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/HexLite.java <<'EOF_X'
+          package dev.hexlite;
+          import com.mojang.serialization.Codec;
+          import net.fabricmc.api.ModInitializer;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+          import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+          import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+          import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+          import net.minecraft.component.ComponentType;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.ItemGroups;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.registry.Registry;
+          import net.minecraft.registry.RegistryKey;
+          import net.minecraft.registry.RegistryKeys;
+          import net.minecraft.util.Identifier;
+          public class HexLite implements ModInitializer {
+          public static final String MOD_ID = "hexlite";
+          public static Item STAFF;
+          public static Item AMULET;
+          public static final Item[] BOOKS = new Item[3];
+          public static Item GRIMOIRE;
+          public static ComponentType<String> GRIMOIRE_DATA;
+          public static ComponentType<String> SPELL;
+          @Override
+          public void onInitialize() {
+          RegistryKey<Item> key = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, "staff"));
+          STAFF = Registry.register(Registries.ITEM, key,
+          new StaffItem(new Item.Settings().registryKey(key).maxCount(1)));
+          SPELL = Registry.register(Registries.DATA_COMPONENT_TYPE, Identifier.of(MOD_ID, "spell"),
+          ComponentType.<String>builder().codec(Codec.STRING).build());
+          RegistryKey<Item> amuletKey = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, "amulet"));
+          AMULET = Registry.register(Registries.ITEM, amuletKey,
+          new AmuletItem(new Item.Settings().registryKey(amuletKey).maxCount(1)));
+          String[] bookIds = {"book_break", "book_build", "book_blast"};
+          for (int i = 0; i < 3; i++) {
+          RegistryKey<Item> bookKey = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, bookIds[i]));
+          BOOKS[i] = Registry.register(Registries.ITEM, bookKey,
+          new SpellbookItem(new Item.Settings().registryKey(bookKey).maxCount(1), i));
+          }
+          GRIMOIRE_DATA = Registry.register(Registries.DATA_COMPONENT_TYPE, Identifier.of(MOD_ID, "grimoire_data"),
+          ComponentType.<String>builder().codec(Codec.STRING).build());
+          RegistryKey<Item> grimoireKey = RegistryKey.of(RegistryKeys.ITEM, Identifier.of(MOD_ID, "grimoire"));
+          GRIMOIRE = Registry.register(Registries.ITEM, grimoireKey,
+          new GrimoireItem(new Item.Settings().registryKey(grimoireKey).maxCount(1)));
+          ItemGroupEvents.modifyEntriesEvent(ItemGroups.TOOLS).register(entries -> {
+          entries.add(STAFF);
+          entries.add(AMULET);
+          for (Item book : BOOKS) entries.add(book);
+          entries.add(GRIMOIRE);
+          });
+          ServerLifecycleEvents.SERVER_STARTED.register(s -> Cast.SERVER = s);
+          ServerLifecycleEvents.SERVER_STOPPED.register(s -> Cast.SERVER = null);
+          PayloadTypeRegistry.playC2S().register(CastPayload.ID, CastPayload.CODEC);
+          PayloadTypeRegistry.playC2S().register(GrimoirePayload.ID, GrimoirePayload.CODEC);
+          ServerPlayNetworking.registerGlobalReceiver(GrimoirePayload.ID,
+          (payload, context) -> Cast.handleGrimoire(context.player(), payload));
+          ServerPlayNetworking.registerGlobalReceiver(CastPayload.ID,
+          (payload, context) -> Cast.handle(context.server(), context.player(), payload));
+          ServerPlayConnectionEvents.DISCONNECT.register(
+          (handler, server) -> Cast.forget(handler.getPlayer().getUuid()));
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/Patterns.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.Entity;
+          import java.util.LinkedHashMap;
+          import java.util.Map;
+          public final class Patterns {
+          public interface Action {
+          void run(Cast.Ctx c) throws Cast.Mishap;
+          }
+          public record Entry(String sig, String name, String desc, Action action) {}
+          public static final Map<String, Entry> BY_SIG = new LinkedHashMap<>();
+          private static void reg(String sig, String name, String desc, Action a) {
+          BY_SIG.put(sig, new Entry(sig, name, desc, a));
+          }
+          public static String name(String sig) {
+          Entry e = BY_SIG.get(sig);
+          return e == null ? null : e.name();
+          }
+          private static int bx(double v) { return (int) Math.floor(v); }
+          static {
+          reg("", "One", "push 1", c -> c.push(1.0));
+          reg("a", "Add", "a+b (numbers or vectors)", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (a instanceof Double x && b instanceof Double y) c.push(x + y);
+          else if (a instanceof Cast.Vec x && b instanceof Cast.Vec y) c.push(x.add(y));
+          else throw new Cast.Mishap("Add needs two numbers or two vectors");
+          });
+          reg("d", "Subtract", "a-b (numbers or vectors)", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (a instanceof Double x && b instanceof Double y) c.push(x - y);
+          else if (a instanceof Cast.Vec x && b instanceof Cast.Vec y) c.push(x.sub(y));
+          else throw new Cast.Mishap("Subtract needs two numbers or two vectors");
+          });
+          reg("e", "Multiply", "number*number or vector*number", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (a instanceof Double x && b instanceof Double y) c.push(x * y);
+          else if (a instanceof Cast.Vec x && b instanceof Double y) c.push(x.mul(y));
+          else if (a instanceof Double x && b instanceof Cast.Vec y) c.push(y.mul(x));
+          else throw new Cast.Mishap("Multiply needs numbers, or a vector and a number");
+          });
+          reg("q", "Divide", "number/number or vector/number", c -> {
+          Object b = c.pop(), a = c.pop();
+          if (!(b instanceof Double y) || y == 0.0) throw new Cast.Mishap("Cannot divide by that");
+          if (a instanceof Double x) c.push(x / y);
+          else if (a instanceof Cast.Vec x) c.push(x.mul(1.0 / y));
+          else throw new Cast.Mishap("Divide needs a number or vector");
+          });
+          reg("w", "Duplicate", "copy the top iota", c -> {
+          Object a = c.pop();
+          c.push(a);
+          c.push(a);
+          });
+          reg("ea", "Swap", "swap the top two iotas", c -> {
+          Object b = c.pop(), a = c.pop();
+          c.push(b);
+          c.push(a);
+          });
+          reg("ad", "Discard", "drop the top iota", c -> c.pop());
+          reg("wea", "Place Block", "position -> cobblestone if the spot is free (cost 3)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(3);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:cobblestone keep");
+          });
+          reg("wwe", "Inscribe", "start/finish sealing a spell into the amulet in your other hand", c -> {});
+          reg("ewe", "Pack", "wrap the whole stack into one list on top", c -> {
+          if (c.stack.isEmpty()) throw new Cast.Mishap("Nothing to pack");
+          java.util.List<Object> items = new java.util.ArrayList<>();
+          Object[] arr = c.stack.toArray();
+          for (int i = arr.length - 1; i >= 0; i--) items.add(arr[i]);
+          c.stack.clear();
+          c.push(java.util.List.copyOf(items));
+          });
+          reg("qwq", "Unpack", "spill a list back onto the stack", c -> {
+          Object o = c.pop();
+          if (!(o instanceof java.util.List<?> l)) throw new Cast.Mishap("Unpack needs a list");
+          for (Object x : l) c.push(x);
+          });
+          reg("qaq", "Mind's Reflection", "push yourself", c -> c.push(new Cast.Ent(c.player.getUuid())));
+          reg("aa", "Compass", "entity -> its position", c -> {
+          Entity e = c.find(c.popEnt());
+          c.push(new Cast.Vec(e.getX(), e.getY(), e.getZ()));
+          });
+          reg("ww", "Eye Compass", "entity -> its eye position", c -> {
+          Entity e = c.find(c.popEnt());
+          c.push(new Cast.Vec(e.getX(), e.getEyeY(), e.getZ()));
+          });
+          reg("ee", "Alidade", "entity -> the direction it looks", c -> {
+          Entity e = c.find(c.popEnt());
+          double yaw = Math.toRadians(e.getYaw()), pitch = Math.toRadians(e.getPitch());
+          c.push(new Cast.Vec(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)));
+          });
+          reg("qq", "Construct Vector", "x y z -> vector", c -> {
+          double z = c.popNum(), y = c.popNum(), x = c.popNum();
+          c.push(new Cast.Vec(x, y, z));
+          });
+          reg("dd", "Deconstruct Vector", "vector -> x y z", c -> {
+          Cast.Vec v = c.popVec();
+          c.push(v.x());
+          c.push(v.y());
+          c.push(v.z());
+          });
+          reg("wew", "Explosion", "position, power(0.5-4) -> boom (costs 8/power)", c -> {
+          double power = Math.max(0.5, Math.min(4.0, c.popNum()));
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(8 * power);
+          c.at("positioned " + Cast.num3(p.x()) + " " + Cast.num3(p.y()) + " " + Cast.num3(p.z())
+          + " run summon tnt ~ ~ ~ {fuse:0,explosion_power:" + Cast.num3(power) + "f}");
+          });
+          reg("wdw", "Blink", "offset vector -> teleport yourself by it (max 16)", c -> {
+          Cast.Vec off = c.popVec();
+          double len = off.len();
+          if (len > 16.0) throw new Cast.Mishap("Blink is limited to 16 blocks");
+          c.spend(2 * len);
+          c.at("tp @s ~" + Cast.num3(off.x()) + " ~" + Cast.num3(off.y()) + " ~" + Cast.num3(off.z()));
+          });
+          reg("wqw", "Ignite", "position -> fire (cost 3)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(3);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:fire keep");
+          });
+          reg("waw", "Conjure Light", "position -> light block (cost 1)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(1);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:light[level=15] keep");
+          });
+          reg("wad", "Create Water", "position -> water source (cost 4)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(4);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:water keep");
+          });
+          reg("wde", "Break Block", "position -> break the block (cost 5)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(5);
+          c.at("setblock " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " minecraft:air destroy");
+          });
+          reg("aqw", "Mend", "entity -> heal it (cost 8)", c -> {
+          java.util.UUID id = c.popEnt();
+          c.find(id);
+          c.spend(8);
+          c.raw("effect give " + id + " minecraft:instant_health 1 1 true");
+          });
+          reg("qw", "Two", "push 2", c -> c.push(2.0));
+          reg("qd", "Ten", "push 10", c -> c.push(10.0));
+          reg("qa", "Half", "push 0.5", c -> c.push(0.5));
+          reg("ae", "Reach", "entity, number -> the point that far in front of its eyes (max 32)", c -> {
+          double n = c.popNum();
+          Entity e = c.find(c.popEnt());
+          if (Math.abs(n) > 32.0) throw new Cast.Mishap("Reach is limited to 32 blocks");
+          double yaw = Math.toRadians(e.getYaw()), pitch = Math.toRadians(e.getPitch());
+          double lx = -Math.sin(yaw) * Math.cos(pitch), ly = -Math.sin(pitch), lz = Math.cos(yaw) * Math.cos(pitch);
+          c.push(new Cast.Vec(e.getX() + lx * n, e.getEyeY() + ly * n, e.getZ() + lz * n));
+          });
+          reg("daa", "Smite", "position -> lightning bolt (cost 12)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(12);
+          c.at("positioned " + pos(p) + " run summon minecraft:lightning_bolt ~ ~ ~");
+          });
+          reg("aeq", "Hex Bolt", "position -> hurts creatures near it, never players (cost 10)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(10);
+          c.at("positioned " + pos(p) + " run damage @e[distance=..2.5,type=!minecraft:player,type=!minecraft:item] 6 minecraft:magic");
+          });
+          reg("ada", "Chill", "position -> slows creatures near it (cost 6)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(6);
+          c.at("positioned " + pos(p) + " run effect give @e[distance=..3,type=!minecraft:player,type=!minecraft:item] minecraft:slowness 8 2 true");
+          });
+          reg("dqw", "Renew", "entity -> regeneration 10 s (cost 10)", c -> effectOnEntity(c, "regeneration", 10, 1, 10));
+          reg("qea", "Swiftness", "entity -> speed 20 s (cost 6)", c -> effectOnEntity(c, "speed", 20, 1, 6));
+          reg("daq", "Lift", "entity -> levitation 4 s (cost 5)", c -> effectOnEntity(c, "levitation", 4, 0, 5));
+          reg("qqe", "Feather", "entity -> slow falling 30 s (cost 4)", c -> effectOnEntity(c, "slow_falling", 30, 0, 4));
+          reg("ewq", "Cat's Eye", "entity -> night vision 60 s (cost 3)", c -> effectOnEntity(c, "night_vision", 60, 0, 3));
+          reg("ddw", "Leap", "entity -> jump boost 6 s (cost 5)", c -> effectOnEntity(c, "jump_boost", 6, 4, 5));
+          reg("wwa", "Plant Tree", "position -> an oak tree grows there (cost 8)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(8);
+          c.at("place feature minecraft:oak " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()));
+          });
+          reg("dwd", "Raise Pillar", "position -> a cobblestone pillar 5 high (cost 10)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(10);
+          c.at("fill " + bx(p.x()) + " " + bx(p.y()) + " " + bx(p.z()) + " " + bx(p.x()) + " " + (bx(p.y()) + 4) + " " + bx(p.z()) + " minecraft:cobblestone keep");
+          });
+          reg("waa", "Excavate", "position -> clears a 3x3x3 cube (cost 25)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(25);
+          c.at("fill " + (bx(p.x()) - 1) + " " + (bx(p.y()) - 1) + " " + (bx(p.z()) - 1) + " " + (bx(p.x()) + 1) + " " + (bx(p.y()) + 1) + " " + (bx(p.z()) + 1) + " minecraft:air destroy");
+          });
+          reg("wae", "Sparkle", "position -> harmless sparks (cost 1)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(1);
+          c.at("particle minecraft:end_rod " + pos(p) + " 0.4 0.4 0.4 0.05 30");
+          });
+          reg("wee", "Golem", "position -> an iron golem appears (cost 40)", c -> {
+          Cast.Vec p = c.popVec();
+          c.checkRange(p);
+          c.spend(40);
+          c.at("summon minecraft:iron_golem " + pos(p));
+          });
+          reg("eed", "Clear Sky", "clears the weather (cost 20)", c -> {
+          c.spend(20);
+          c.raw("weather clear");
+          });
+          reg("eaq", "Dawn", "sets the time to day (cost 30)", c -> {
+          c.spend(30);
+          c.raw("time set day");
+          });
+          }
+          private static String pos(Cast.Vec p) {
+          return Cast.num3(p.x()) + " " + Cast.num3(p.y()) + " " + Cast.num3(p.z());
+          }
+          private static void effectOnEntity(Cast.Ctx c, String effect, int seconds, int amplifier, double cost) throws Cast.Mishap {
+          java.util.UUID id = c.popEnt();
+          c.find(id);
+          c.spend(cost);
+          c.raw("effect give " + id + " minecraft:" + effect + " " + seconds + " " + amplifier + " true");
+          }
+          public static String sigOf(String name) {
+          for (Entry e : BY_SIG.values()) {
+          if (e.name().equals(name)) return e.sig();
+          }
+          return "";
+          }
+          private Patterns() {}
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/SpellbookItem.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.Item;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.world.World;
+          public class SpellbookItem extends Item {
+          public static java.util.function.IntConsumer clientOpen = v -> {};
+          private final int volume;
+          public SpellbookItem(Settings settings, int volume) {
+          super(settings);
+          this.volume = volume;
+          }
+          @Override
+          public ActionResult use(World world, PlayerEntity user, Hand hand) {
+          if (world.isClient()) {
+          clientOpen.accept(volume);
+          }
+          return ActionResult.SUCCESS;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/java/dev/hexlite
+          cat > src/main/java/dev/hexlite/StaffItem.java <<'EOF_X'
+          package dev.hexlite;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.Item;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.world.World;
+          public class StaffItem extends Item {
+          public static Runnable clientOpenScreen = () -> {};
+          public StaffItem(Settings settings) {
+          super(settings);
+          }
+          @Override
+          public ActionResult use(World world, PlayerEntity user, Hand hand) {
+          if (world.isClient()) {
+          clientOpenScreen.run();
+          }
+          return ActionResult.SUCCESS;
+          }
+          }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/amulet.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/amulet" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/book_blast.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/book_blast" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/book_break.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/book_break" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/book_build.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/book_build" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/grimoire.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/grimoire" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/items
+          cat > src/main/resources/assets/hexlite/items/staff.json <<'EOF_X'
+          { "model": { "type": "minecraft:model", "model": "hexlite:item/staff" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/lang
+          cat > src/main/resources/assets/hexlite/lang/en_us.json <<'EOF_X'
+          {
+            "item.hexlite.staff": "Staff",
+            "item.hexlite.amulet": "Amulet",
+            "item.hexlite.grimoire": "Grimoire",
+            "item.hexlite.book_break": "Book of Breaking",
+            "item.hexlite.book_build": "Book of Building",
+            "item.hexlite.book_blast": "Book of Blasting"
+          }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/lang
+          cat > src/main/resources/assets/hexlite/lang/ru_ru.json <<'EOF_X'
+          {
+            "item.hexlite.staff": "Посох",
+            "item.hexlite.amulet": "Амулет",
+            "item.hexlite.grimoire": "Гримуар",
+            "item.hexlite.book_break": "Книга разрушения",
+            "item.hexlite.book_build": "Книга созидания",
+            "item.hexlite.book_blast": "Книга взрывов"
+          }
+          EOF_X
+                    mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/amulet.json <<'EOF_X'
+          { "parent": "minecraft:item/generated", "textures": { "layer0": "hexlite:item/amulet" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/book_blast.json <<'EOF_X'
+          { "parent": "minecraft:item/generated", "textures": { "layer0": "hexlite:item/book_blast" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/book_break.json <<'EOF_X'
+          { "parent": "minecraft:item/generated", "textures": { "layer0": "hexlite:item/book_break" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/book_build.json <<'EOF_X'
+          { "parent": "minecraft:item/generated", "textures": { "layer0": "hexlite:item/book_build" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/grimoire.json <<'EOF_X'
+          { "parent": "minecraft:item/generated", "textures": { "layer0": "hexlite:item/grimoire" } }
+          EOF_X
+          mkdir -p src/main/resources/assets/hexlite/models/item
+          cat > src/main/resources/assets/hexlite/models/item/staff.json <<'EOF_X'
+          { "parent": "minecraft:item/handheld", "textures": { "layer0": "hexlite:item/staff" } }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/loot_table/chests
+          cat > src/main/resources/data/hexlite/loot_table/chests/ruin.json <<'EOF_X'
+          {
+            "type": "minecraft:chest",
+            "pools": [
+              { "rolls": 1, "entries": [ { "type": "minecraft:item", "name": "hexlite:book_break" } ] },
+              {
+                "rolls": { "type": "minecraft:uniform", "min": 2, "max": 4 },
+                "entries": [
+                  { "type": "minecraft:item", "name": "minecraft:amethyst_shard", "weight": 6,
+                    "functions": [ { "function": "minecraft:set_count", "count": { "type": "minecraft:uniform", "min": 2, "max": 6 } } ] },
+                  { "type": "minecraft:item", "name": "minecraft:string", "weight": 3,
+                    "functions": [ { "function": "minecraft:set_count", "count": { "type": "minecraft:uniform", "min": 2, "max": 5 } } ] },
+                  { "type": "minecraft:item", "name": "minecraft:stick", "weight": 3 },
+                  { "type": "minecraft:item", "name": "hexlite:staff", "weight": 2 },
+                  { "type": "minecraft:item", "name": "hexlite:amulet", "weight": 2 }
+                ]
+              }
+            ]
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/loot_table/chests
+          cat > src/main/resources/data/hexlite/loot_table/chests/tower.json <<'EOF_X'
+          {
+            "type": "minecraft:chest",
+            "pools": [
+              { "rolls": 1, "entries": [ { "type": "minecraft:item", "name": "hexlite:book_break" } ] },
+              {
+                "rolls": { "type": "minecraft:uniform", "min": 3, "max": 6 },
+                "entries": [
+                  { "type": "minecraft:item", "name": "minecraft:amethyst_shard", "weight": 8, "functions": [ { "function": "minecraft:set_count", "count": { "type": "minecraft:uniform", "min": 3, "max": 8 } } ] },
+                  { "type": "minecraft:item", "name": "minecraft:string", "weight": 3, "functions": [ { "function": "minecraft:set_count", "count": { "type": "minecraft:uniform", "min": 2, "max": 5 } } ] },
+                  { "type": "minecraft:item", "name": "minecraft:stick", "weight": 3 },
+                  { "type": "minecraft:item", "name": "hexlite:staff", "weight": 2 },
+                  { "type": "minecraft:item", "name": "hexlite:amulet", "weight": 2 },
+                  { "type": "minecraft:item", "name": "hexlite:book_build", "weight": 2 },
+                  { "type": "minecraft:item", "name": "hexlite:book_blast", "weight": 2 }
+                ]
+              }
+            ]
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/loot_table/chests
+          cat > src/main/resources/data/hexlite/loot_table/chests/tower_top.json <<'EOF_X'
+          {
+            "type": "minecraft:chest",
+            "pools": [
+              { "rolls": 1, "entries": [ { "type": "minecraft:item", "name": "hexlite:grimoire" } ] },
+              { "rolls": 1, "entries": [ { "type": "minecraft:item", "name": "hexlite:book_blast" } ] },
+              {
+                "rolls": { "type": "minecraft:uniform", "min": 3, "max": 5 },
+                "entries": [
+                  { "type": "minecraft:item", "name": "minecraft:amethyst_shard", "weight": 8, "functions": [ { "function": "minecraft:set_count", "count": { "type": "minecraft:uniform", "min": 6, "max": 12 } } ] },
+                  { "type": "minecraft:item", "name": "hexlite:staff", "weight": 3 },
+                  { "type": "minecraft:item", "name": "hexlite:amulet", "weight": 3 },
+                  { "type": "minecraft:item", "name": "minecraft:enchanted_golden_apple", "weight": 1 }
+                ]
+              }
+            ]
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/amulet.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shaped",
+            "category": "equipment",
+            "pattern": [" s ", "s s", " a "],
+            "key": { "s": "minecraft:string", "a": "minecraft:amethyst_shard" },
+            "result": { "id": "hexlite:amulet", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/book_blast.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shapeless",
+            "category": "misc",
+            "ingredients": ["minecraft:book", "minecraft:amethyst_shard", "minecraft:gunpowder"],
+            "result": { "id": "hexlite:book_blast", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/book_break.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shapeless",
+            "category": "misc",
+            "ingredients": ["minecraft:book", "minecraft:amethyst_shard", "minecraft:flint"],
+            "result": { "id": "hexlite:book_break", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/book_build.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shapeless",
+            "category": "misc",
+            "ingredients": ["minecraft:book", "minecraft:amethyst_shard", "minecraft:cobblestone"],
+            "result": { "id": "hexlite:book_build", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/grimoire.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shapeless",
+            "category": "misc",
+            "ingredients": ["minecraft:book", "minecraft:amethyst_shard", "minecraft:amethyst_shard", "minecraft:amethyst_shard"],
+            "result": { "id": "hexlite:grimoire", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/recipe
+          cat > src/main/resources/data/hexlite/recipe/staff.json <<'EOF_X'
+          {
+            "type": "minecraft:crafting_shaped",
+            "category": "equipment",
+            "pattern": ["  a", " s ", "s  "],
+            "key": { "a": "minecraft:amethyst_shard", "s": "minecraft:stick" },
+            "result": { "id": "hexlite:staff", "count": 1 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/tags/worldgen/biome
+          cat > src/main/resources/data/hexlite/tags/worldgen/biome/has_ruin.json <<'EOF_X'
+          { "values": [ "#minecraft:is_overworld" ] }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/tags/worldgen/biome
+          cat > src/main/resources/data/hexlite/tags/worldgen/biome/has_tower.json <<'EOF_X'
+          { "values": [ "#minecraft:is_overworld" ] }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/structure
+          cat > src/main/resources/data/hexlite/worldgen/structure/ruin.json <<'EOF_X'
+          {
+            "type": "minecraft:jigsaw",
+            "biomes": "#hexlite:has_ruin",
+            "step": "surface_structures",
+            "spawn_overrides": {},
+            "terrain_adaptation": "beard_thin",
+            "start_pool": "hexlite:ruin/start",
+            "size": 1,
+            "start_height": { "absolute": 0 },
+            "project_start_to_heightmap": "WORLD_SURFACE_WG",
+            "max_distance_from_center": 80,
+            "use_expansion_hack": false
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/structure
+          cat > src/main/resources/data/hexlite/worldgen/structure/tower.json <<'EOF_X'
+          {
+            "type": "minecraft:jigsaw",
+            "biomes": "#hexlite:has_tower",
+            "step": "surface_structures",
+            "spawn_overrides": {},
+            "terrain_adaptation": "beard_thin",
+            "start_pool": "hexlite:tower/start",
+            "size": 1,
+            "start_height": { "absolute": -3 },
+            "project_start_to_heightmap": "WORLD_SURFACE_WG",
+            "max_distance_from_center": 80,
+            "use_expansion_hack": false
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/structure_set
+          cat > src/main/resources/data/hexlite/worldgen/structure_set/ruin.json <<'EOF_X'
+          {
+            "structures": [ { "structure": "hexlite:ruin", "weight": 1 } ],
+            "placement": { "type": "minecraft:random_spread", "spacing": 20, "separation": 8, "salt": 1827364 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/structure_set
+          cat > src/main/resources/data/hexlite/worldgen/structure_set/tower.json <<'EOF_X'
+          {
+            "structures": [ { "structure": "hexlite:tower", "weight": 1 } ],
+            "placement": { "type": "minecraft:random_spread", "spacing": 32, "separation": 12, "salt": 2468013 }
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/template_pool/ruin
+          cat > src/main/resources/data/hexlite/worldgen/template_pool/ruin/start.json <<'EOF_X'
+          {
+            "fallback": "minecraft:empty",
+            "elements": [
+              { "weight": 1, "element": { "element_type": "minecraft:single_pool_element", "location": "hexlite:ruin/ruin1", "processors": "minecraft:empty", "projection": "rigid" } }
+            ]
+          }
+          EOF_X
+          mkdir -p src/main/resources/data/hexlite/worldgen/template_pool/tower
+          cat > src/main/resources/data/hexlite/worldgen/template_pool/tower/start.json <<'EOF_X'
+          {
+            "fallback": "minecraft:empty",
+            "elements": [
+              { "weight": 1, "element": { "element_type": "minecraft:single_pool_element", "location": "hexlite:tower/tower1", "processors": "minecraft:empty", "projection": "rigid" } }
+            ]
+          }
+          EOF_X
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json <<'EOF_X'
+          {
+            "schemaVersion": 1,
+            "id": "hexlite",
+            "version": "${version}",
+            "name": "Hex Lite",
+            "description": "A simplified Hex-style casting mod: draw patterns on a hex grid with a staff to run a tiny stack machine.",
+            "authors": ["You"],
+            "license": "MIT",
+            "environment": "*",
+            "entrypoints": {
+              "main": ["dev.hexlite.HexLite"],
+              "client": ["dev.hexlite.HexLiteClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.18.1",
+              "minecraft": "~1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF_X
+          python3 gen_assets.py
+      - run: gradle build
+      - uses: actions/upload-artifact@v4
         with:
           name: mod-jar
           path: build/libs/*.jar
