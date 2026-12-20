@@ -1804,15 +1804,7 @@ jobs:
             "result": { "id": "hexlite:book_build", "count": 1 }
           }
           EOF_X
-          mkdir -p src/main/resources/data/hexlite/recipe
-          cat > src/main/resources/data/hexlite/recipe/grimoire.json <<'EOF_X'
-          {
-            "type": "minecraft:crafting_shapeless",
-            "category": "misc",
-            "ingredients": ["minecraft:book", "minecraft:amethyst_shard", "minecraft:amethyst_shard", "minecraft:amethyst_shard"],
-            "result": { "id": "hexlite:grimoire", "count": 1 }
-          }
-          EOF_X
+          
           mkdir -p src/main/resources/data/hexlite/recipe
           cat > src/main/resources/data/hexlite/recipe/staff.json <<'EOF_X'
           {
